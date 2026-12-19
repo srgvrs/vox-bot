@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ai.client import AIChain, AIError, AI_UNAVAILABLE_MESSAGE
+from ai.web_search import search_context
 from config import settings
 from media.downloader import _host_allowed
 from utils.chat_store import store
@@ -131,14 +132,37 @@ def _prune_memories() -> None:
         _memories.pop(k, None)
 
 
-def _build_messages(memory: _Memory, user_text: str) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": settings.chat_system_prompt}
-    ]
+def _build_messages(
+    memory: _Memory,
+    user_text: str,
+    web_context: str = "",
+) -> list[dict[str, str]]:
+    system = settings.chat_system_prompt
+    if web_context:
+        system = (
+            system
+            + "\n\nUsa los siguientes resultados de búsqueda web para responder. "
+            "Cita las fuentes con [n] cuando corresponda. Si no son relevantes, "
+            "ignóralos y responde con tu conocimiento.\n\n"
+            + web_context
+        )
+    messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for turn in memory.turns:
         messages.append({"role": turn.role, "content": turn.content})
     messages.append({"role": "user", "content": user_text})
     return messages
+
+
+_BUSCA_PREFIX_RE = re.compile(r"^\s*busca(?:r)?\s*[:,-]?\s*", re.IGNORECASE)
+
+
+def _extract_search_query(text: str) -> str | None:
+    """Devuelve la consulta si el texto empieza con 'busca'/'buscar'; si no, None."""
+    match = _BUSCA_PREFIX_RE.match(text)
+    if not match:
+        return None
+    rest = text[match.end():].strip()
+    return rest or None
 
 
 def _truncate(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
@@ -285,7 +309,18 @@ class Chat(commands.Cog):
         )
 
         memory = _get_memory(message.channel.id, message.author.id)
-        messages = _build_messages(memory, text)
+        web_context = ""
+        search_query = _extract_search_query(text)
+        if search_query:
+            try:
+                web_context = await search_context(search_query)
+            except Exception:
+                logger.exception(
+                    "Búsqueda web falló (mención) usuario=%s consulta=%r",
+                    message.author.id,
+                    search_query,
+                )
+        messages = _build_messages(memory, text, web_context)
         try:
             async with message.channel.typing():
                 result = await self._ask(messages)
@@ -354,9 +389,15 @@ class Chat(commands.Cog):
     @app_commands.command(
         name="preguntar", description="Hazle una pregunta al chatbot"
     )
-    @app_commands.describe(texto="Tu pregunta")
+    @app_commands.describe(
+        texto="Tu pregunta",
+        buscar="Buscar en la web antes de responder (opcional)",
+    )
     async def preguntar(
-        self, interaction: discord.Interaction, texto: str
+        self,
+        interaction: discord.Interaction,
+        texto: str,
+        buscar: bool = False,
     ) -> None:
         if not _guild_allowed(interaction.guild):
             await interaction.response.send_message(
@@ -417,7 +458,17 @@ class Chat(commands.Cog):
         )
 
         memory = _get_memory(interaction.channel_id, interaction.user.id)
-        messages = _build_messages(memory, texto)
+        web_context = ""
+        if buscar:
+            try:
+                web_context = await search_context(texto)
+            except Exception:
+                logger.exception(
+                    "Búsqueda web falló (/preguntar) usuario=%s consulta=%r",
+                    interaction.user.id,
+                    texto,
+                )
+        messages = _build_messages(memory, texto, web_context)
         try:
             result = await self._ask(messages)
         except AIError as exc:
