@@ -18,6 +18,7 @@ from ai.client import (
     AI_UNAVAILABLE_MESSAGE,
     daily_usage,
 )
+from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.web_search import needs_web_search, search_context
 from config import settings
 from media.downloader import _host_allowed
@@ -137,10 +138,22 @@ def _prune_memories() -> None:
         _memories.pop(k, None)
 
 
+_CHART_PROMPT = (
+    "\n\nSi el usuario pide una gráfica, responde con un bloque de código "
+    "```chart``` que contenga SOLO un objeto JSON con esta forma:\n"
+    '{"type": "bar|line|pie", "title": "...", "xlabel": "...", '
+    '"ylabel": "...", "labels": ["..."], "values": [1, 2, 3]}\n'
+    "Reglas: labels y values con la misma longitud (máx. 50 puntos), "
+    "values numéricos finitos, en 'pie' sin negativos. "
+    "Puedes acompañar el bloque con una breve explicación en texto."
+)
+
+
 def _build_messages(
     memory: _Memory,
     user_text: str,
     web_context: str = "",
+    chart_prompt: bool = False,
 ) -> list[dict[str, str]]:
     system = settings.chat_system_prompt
     if web_context:
@@ -158,6 +171,8 @@ def _build_messages(
             "usuario pide información actual, sugiérele el prefijo 'busca' "
             "o /preguntar con buscar activado."
         )
+    if chart_prompt:
+        system = system + _CHART_PROMPT
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for turn in memory.turns:
         messages.append({"role": turn.role, "content": turn.content})
@@ -355,7 +370,8 @@ class Chat(commands.Cog):
                     message.author.id,
                     search_query,
                 )
-        messages = _build_messages(memory, text, web_context)
+        chart_prompt = settings.chat_charts_enabled and needs_chart(text)
+        messages = _build_messages(memory, text, web_context, chart_prompt)
         try:
             async with message.channel.typing():
                 result = await self._ask(messages)
@@ -409,18 +425,34 @@ class Chat(commands.Cog):
         memory.last_used = time.monotonic()
 
         answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
+        chart_path = None
+        if settings.chat_charts_enabled:
+            answer, spec = extract_chart_spec(answer)
+            if spec is not None:
+                chart_path = await render_chart(spec)
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
         footer = _cost_footer(result)
         if footer:
             chunks[-1] = chunks[-1] + footer
-        for chunk in chunks:
-            await message.reply(
-                chunk,
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+        try:
+            for i, chunk in enumerate(chunks):
+                file = None
+                if chart_path is not None and i == len(chunks) - 1:
+                    file = discord.File(str(chart_path), filename="grafica.png")
+                await message.reply(
+                    chunk,
+                    file=file,
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        finally:
+            if chart_path is not None:
+                try:
+                    chart_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     # --- Comando /preguntar ----------------------------------------------
 
@@ -430,12 +462,14 @@ class Chat(commands.Cog):
     @app_commands.describe(
         texto="Tu pregunta",
         buscar="Buscar en la web antes de responder (opcional)",
+        grafica="Permitir que el bot genere una gráfica (opcional)",
     )
     async def preguntar(
         self,
         interaction: discord.Interaction,
         texto: str,
         buscar: bool = False,
+        grafica: bool = False,
     ) -> None:
         if not _guild_allowed(interaction.guild):
             await interaction.response.send_message(
@@ -512,7 +546,10 @@ class Chat(commands.Cog):
                     interaction.user.id,
                     texto,
                 )
-        messages = _build_messages(memory, texto, web_context)
+        chart_prompt = settings.chat_charts_enabled and (
+            grafica or needs_chart(texto)
+        )
+        messages = _build_messages(memory, texto, web_context, chart_prompt)
         try:
             result = await self._ask(messages)
         except AIError as exc:
@@ -561,17 +598,33 @@ class Chat(commands.Cog):
         memory.last_used = time.monotonic()
 
         answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
+        chart_path = None
+        if settings.chat_charts_enabled:
+            answer, spec = extract_chart_spec(answer)
+            if spec is not None:
+                chart_path = await render_chart(spec)
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
         footer = _cost_footer(result)
         if footer:
             chunks[-1] = chunks[-1] + footer
-        for chunk in chunks:
-            await interaction.followup.send(
-                chunk,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+        try:
+            for i, chunk in enumerate(chunks):
+                file = None
+                if chart_path is not None and i == len(chunks) - 1:
+                    file = discord.File(str(chart_path), filename="grafica.png")
+                await interaction.followup.send(
+                    chunk,
+                    file=file,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        finally:
+            if chart_path is not None:
+                try:
+                    chart_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     async def _ask(self, messages: list[dict[str, str]]):
         if self.session is None:

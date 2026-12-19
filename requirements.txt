@@ -5,3 +5,4 @@ python-dotenv
 yt-dlp[default,curl-cffi]
 ddgs
 imageio-ffmpeg
+matplotlib

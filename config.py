@@ -230,6 +230,9 @@ class Settings:
         for x in os.getenv("CHAT_CHANNEL_IDS", "").replace(" ", "").split(",")
         if x.isdigit()
     )
+    chat_charts_enabled: bool = os.getenv(
+        "CHAT_CHARTS_ENABLED", "true"
+    ).lower() in ("1", "true", "yes", "on")
 
 
 settings = Settings()
