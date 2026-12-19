@@ -146,20 +146,17 @@ def _build_messages(
     if web_context:
         system = (
             system
-            + "\n\nTienes acceso a resultados de búsqueda web en tiempo real "
-            "(se muestran abajo). Úsalos para responder preguntas sobre hechos "
-            "actuales, noticias, precios, clima, versiones, eventos recientes, "
-            "etc. NO digas que no puedes buscar en internet: los resultados ya "
-            "están aquí. Cita las fuentes con [n] cuando corresponda. Si no son "
-            "relevantes, ignóralos y responde con tu conocimiento.\n\n"
+            + "\n\nResultados de búsqueda web (tiempo real):\n\n"
             + web_context
+            + "\n\nUsa estos resultados para responder. Cita con [n]. "
+            "No digas que no puedes buscar en internet: ya lo hiciste."
         )
     else:
         system = (
             system
-            + "\n\nSi el usuario pregunta por información actual o que no "
-            "conoces con certeza, sugiérele que use el prefijo 'busca' o el "
-            "comando /preguntar con la opción buscar activada."
+            + "\n\nNo se ejecutó búsqueda web para esta pregunta. Si el "
+            "usuario pide información actual, sugiérele el prefijo 'busca' "
+            "o /preguntar con buscar activado."
         )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for turn in memory.turns:
@@ -172,7 +169,11 @@ _BUSCA_PREFIX_RE = re.compile(r"^\s*busca(?:r)?\s*[:,-]?\s*", re.IGNORECASE)
 
 
 def _extract_search_query(text: str) -> str | None:
-    """Devuelve la consulta si el texto empieza con 'busca'/'buscar'; si no, None."""
+    """Devuelve la consulta si el texto empieza con 'busca'/'buscar'; si no, None.
+
+    Se conserva el texto completo (sin el prefijo) como consulta: recortar
+    demasiado produce consultas vagas que DDG no resuelve bien.
+    """
     match = _BUSCA_PREFIX_RE.match(text)
     if not match:
         return None
@@ -348,6 +349,12 @@ class Chat(commands.Cog):
                     message.author.id,
                     search_query,
                 )
+            if not web_context:
+                logger.info(
+                    "Búsqueda web sin resultados (mención) usuario=%s consulta=%r",
+                    message.author.id,
+                    search_query,
+                )
         messages = _build_messages(memory, text, web_context)
         try:
             async with message.channel.typing():
@@ -496,6 +503,12 @@ class Chat(commands.Cog):
             except Exception:
                 logger.exception(
                     "Búsqueda web falló (/preguntar) usuario=%s consulta=%r",
+                    interaction.user.id,
+                    texto,
+                )
+            if not web_context:
+                logger.info(
+                    "Búsqueda web sin resultados (/preguntar) usuario=%s consulta=%r",
                     interaction.user.id,
                     texto,
                 )
