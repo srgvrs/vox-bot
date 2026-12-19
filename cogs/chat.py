@@ -18,7 +18,7 @@ from ai.client import (
     AI_UNAVAILABLE_MESSAGE,
     daily_usage,
 )
-from ai.web_search import search_context
+from ai.web_search import needs_web_search, search_context
 from config import settings
 from media.downloader import _host_allowed
 from utils.chat_store import store
@@ -146,10 +146,20 @@ def _build_messages(
     if web_context:
         system = (
             system
-            + "\n\nUsa los siguientes resultados de búsqueda web para responder. "
-            "Cita las fuentes con [n] cuando corresponda. Si no son relevantes, "
-            "ignóralos y responde con tu conocimiento.\n\n"
+            + "\n\nTienes acceso a resultados de búsqueda web en tiempo real "
+            "(se muestran abajo). Úsalos para responder preguntas sobre hechos "
+            "actuales, noticias, precios, clima, versiones, eventos recientes, "
+            "etc. NO digas que no puedes buscar en internet: los resultados ya "
+            "están aquí. Cita las fuentes con [n] cuando corresponda. Si no son "
+            "relevantes, ignóralos y responde con tu conocimiento.\n\n"
             + web_context
+        )
+    else:
+        system = (
+            system
+            + "\n\nSi el usuario pregunta por información actual o que no "
+            "conoces con certeza, sugiérele que use el prefijo 'busca' o el "
+            "comando /preguntar con la opción buscar activada."
         )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for turn in memory.turns:
@@ -327,6 +337,8 @@ class Chat(commands.Cog):
         memory = _get_memory(message.channel.id, message.author.id)
         web_context = ""
         search_query = _extract_search_query(text)
+        if search_query is None and needs_web_search(text):
+            search_query = text
         if search_query:
             try:
                 web_context = await search_context(search_query)
@@ -478,7 +490,7 @@ class Chat(commands.Cog):
 
         memory = _get_memory(interaction.channel_id, interaction.user.id)
         web_context = ""
-        if buscar:
+        if buscar or needs_web_search(texto):
             try:
                 web_context = await search_context(texto)
             except Exception:

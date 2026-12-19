@@ -9,6 +9,56 @@ logger = logging.getLogger(__name__)
 _MAX_RESULTS = 5
 _TIMEOUT_S = 15
 
+# Palabras clave que sugieren que la pregunta necesita información fresca.
+# Heurística simple: si aparece alguna, se dispara la búsqueda web.
+_FRESH_KEYWORDS = (
+    "hoy",
+    "ahora",
+    "actual",
+    "actualmente",
+    "último",
+    "ultimo",
+    "última",
+    "ultima",
+    "reciente",
+    "recientes",
+    "noticia",
+    "noticias",
+    "precio",
+    "precios",
+    "cotización",
+    "cotizacion",
+    "clima",
+    "tiempo",
+    "temperatura",
+    "versión",
+    "version",
+    "lanzamiento",
+    "estreno",
+    "2024",
+    "2025",
+    "2026",
+    "quién ganó",
+    "quien gano",
+    "resultado",
+    "resultados",
+    "marcador",
+    "elecciones",
+    "dólar",
+    "dolar",
+    "euro",
+    "bitcoin",
+    "bolsa",
+    "acción",
+    "accion",
+)
+
+
+def needs_web_search(text: str) -> bool:
+    """Heurística: True si el texto parece requerir información actual."""
+    lowered = text.lower()
+    return any(kw in lowered for kw in _FRESH_KEYWORDS)
+
 
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
