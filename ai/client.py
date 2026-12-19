@@ -41,6 +41,45 @@ _PRICING_PER_MILLION: dict[str, tuple[float, float]] = {
     "deepseek-reasoner": (0.55, 2.19),
 }
 
+# Acumulado diario en memoria (UTC) por proveedor: tokens y costo estimado.
+# Se reinicia al cambiar de día o al reiniciar el bot.
+_daily_usage: dict[str, dict[str, float]] = {}
+_daily_usage_date: str = ""
+
+
+def _today_utc() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def record_usage(
+    provider: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cost_usd: float | None,
+) -> None:
+    """Acumula el uso del día para el proveedor indicado."""
+    global _daily_usage_date
+    today = _today_utc()
+    if _daily_usage_date != today:
+        _daily_usage.clear()
+        _daily_usage_date = today
+    bucket = _daily_usage.setdefault(
+        provider,
+        {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0},
+    )
+    bucket["calls"] += 1
+    bucket["prompt_tokens"] += prompt_tokens
+    bucket["completion_tokens"] += completion_tokens
+    if cost_usd is not None:
+        bucket["cost_usd"] += cost_usd
+
+
+def daily_usage() -> dict[str, dict[str, float]]:
+    """Devuelve una copia del acumulado del día actual."""
+    if _daily_usage_date != _today_utc():
+        return {}
+    return {k: dict(v) for k, v in _daily_usage.items()}
+
 
 class AIError(Exception):
     """Error genérico del cliente de IA."""
@@ -166,6 +205,12 @@ class AIChain:
             self._record_success(entry)
             self.last_provider = entry.provider
             self.last_model = entry.model
+            record_usage(
+                entry.provider,
+                result.prompt_tokens,
+                result.completion_tokens,
+                result.cost_usd,
+            )
             logger.info(
                 "IA: respondió %s en %.2fs", entry.label, result.elapsed_s
             )

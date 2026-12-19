@@ -12,7 +12,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ai.client import AIChain, AIError, AI_UNAVAILABLE_MESSAGE
+from ai.client import (
+    AIChain,
+    AIError,
+    AI_UNAVAILABLE_MESSAGE,
+    daily_usage,
+)
 from ai.web_search import search_context
 from config import settings
 from media.downloader import _host_allowed
@@ -163,6 +168,17 @@ def _extract_search_query(text: str) -> str | None:
         return None
     rest = text[match.end():].strip()
     return rest or None
+
+
+def _cost_footer(result) -> str:
+    """Línea corta con tokens y costo estimado, o vacío si no hay tarifa."""
+    if result.cost_usd is None:
+        return ""
+    return (
+        f"\n\n-# {result.provider_label or result.provider} · "
+        f"{result.prompt_tokens} in / {result.completion_tokens} out · "
+        f"~${result.cost_usd:.6f}"
+    )
 
 
 def _truncate(text: str, limit: int = _MAX_OUTPUT_CHARS) -> str:
@@ -377,6 +393,9 @@ class Chat(commands.Cog):
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
+        footer = _cost_footer(result)
+        if footer:
+            chunks[-1] = chunks[-1] + footer
         for chunk in chunks:
             await message.reply(
                 chunk,
@@ -520,6 +539,9 @@ class Chat(commands.Cog):
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
+        footer = _cost_footer(result)
+        if footer:
+            chunks[-1] = chunks[-1] + footer
         for chunk in chunks:
             await interaction.followup.send(
                 chunk,
@@ -575,6 +597,37 @@ class Chat(commands.Cog):
         await store.set_enabled(False)
         await interaction.response.send_message(
             "Chatbot **desactivado**.", ephemeral=True
+        )
+
+    @chat_group.command(
+        name="costo", description="Costo estimado de hoy (solo admins)"
+    )
+    async def costo(self, interaction: discord.Interaction) -> None:
+        if not _is_admin(interaction):
+            await interaction.response.send_message(
+                "Solo administradores pueden usar este comando.",
+                ephemeral=True,
+            )
+            return
+        usage = daily_usage()
+        if not usage:
+            await interaction.response.send_message(
+                "Sin uso registrado hoy.", ephemeral=True
+            )
+            return
+        lines = [f"**Uso de hoy ({_today()})**"]
+        total_cost = 0.0
+        for provider, data in sorted(usage.items()):
+            cost = data.get("cost_usd", 0.0)
+            total_cost += cost
+            lines.append(
+                f"• **{provider}**: {int(data['calls'])} llamadas · "
+                f"{int(data['prompt_tokens'])} in / "
+                f"{int(data['completion_tokens'])} out · ~${cost:.6f}"
+            )
+        lines.append(f"\n**Total estimado: ~${total_cost:.6f}**")
+        await interaction.response.send_message(
+            "\n".join(lines), ephemeral=True
         )
 
     @chat_group.command(name="estado", description="Estado del chatbot")
