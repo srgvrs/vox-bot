@@ -325,6 +325,14 @@ class Chat(commands.Cog):
             result.provider,
             result.model,
         )
+        logger.info(
+            "Uso (mención) proveedor=%s modelo=%s tokens_in=%d tokens_out=%d costo~$%s",
+            result.provider,
+            result.model,
+            result.prompt_tokens,
+            result.completion_tokens,
+            f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
+        )
 
         memory.turns.append(_Turn(role="user", content=text))
         memory.turns.append(_Turn(role="assistant", content=result.text))
@@ -443,6 +451,14 @@ class Chat(commands.Cog):
             interaction.channel_id,
             result.provider,
             result.model,
+        )
+        logger.info(
+            "Uso (/preguntar) proveedor=%s modelo=%s tokens_in=%d tokens_out=%d costo~$%s",
+            result.provider,
+            result.model,
+            result.prompt_tokens,
+            result.completion_tokens,
+            f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
         )
 
         memory.turns.append(_Turn(role="user", content=texto))

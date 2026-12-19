@@ -33,6 +33,14 @@ _PROVIDER_LABELS = {
     "deepseek": "DeepSeek",
 }
 
+# Precios estimados en USD por 1M de tokens (entrada, salida).
+# Actualizar si el proveedor cambia sus tarifas. Solo se usa para mostrar
+# un costo aproximado en Discord; no es un dato de facturación.
+_PRICING_PER_MILLION: dict[str, tuple[float, float]] = {
+    "deepseek-chat": (0.27, 1.10),
+    "deepseek-reasoner": (0.55, 2.19),
+}
+
 
 class AIError(Exception):
     """Error genérico del cliente de IA."""
@@ -65,6 +73,9 @@ class AIResult:
     model: str
     elapsed_s: float
     provider_label: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float | None = None
 
 
 @dataclass
@@ -173,7 +184,7 @@ class AIChain:
         for attempt in range(2):
             start = time.monotonic()
             try:
-                text = await _post_chat(entry, messages, session)
+                text, usage = await _post_chat(entry, messages, session)
             except _PermanentError:
                 raise
             except _RateLimited:
@@ -192,6 +203,9 @@ class AIChain:
                 provider_label=_PROVIDER_LABELS.get(
                     entry.provider, entry.provider
                 ),
+                prompt_tokens=usage[0],
+                completion_tokens=usage[1],
+                cost_usd=_estimate_cost(entry.model, usage[0], usage[1]),
             )
         raise _TransientError(str(last_exc) if last_exc else "fallo desconocido")
 
@@ -216,7 +230,7 @@ async def _post_chat(
     entry: AIEntry,
     messages: list[dict[str, str]],
     session: aiohttp.ClientSession,
-) -> str:
+) -> tuple[str, tuple[int, int]]:
     url = entry.base_url.rstrip("/") + "/chat/completions"
     payload = {
         "model": entry.model,
@@ -255,7 +269,24 @@ async def _post_chat(
         raise _TransientError("respuesta inválida") from exc
     if not isinstance(content, str) or not content.strip():
         raise _TransientError("respuesta vacía")
-    return content.strip()
+
+    usage_data = data.get("usage") or {}
+    prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
+    completion_tokens = int(usage_data.get("completion_tokens") or 0)
+    return content.strip(), (prompt_tokens, completion_tokens)
+
+
+def _estimate_cost(
+    model: str, prompt_tokens: int, completion_tokens: int
+) -> float | None:
+    """Costo aproximado en USD según la tabla de precios. None si no hay tarifa."""
+    rates = _PRICING_PER_MILLION.get(model)
+    if rates is None:
+        return None
+    in_rate, out_rate = rates
+    return (
+        prompt_tokens * in_rate + completion_tokens * out_rate
+    ) / 1_000_000
 
 
 def _parse_retry_after(value: str | None) -> int | None:
