@@ -36,11 +36,19 @@ _host_failures: dict[str, int] = {}
 _host_skip_until: dict[str, float] = {}
 
 _SCRIPT_STYLE_RE = re.compile(
-    r"<(script|style|noscript)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL
+    r"<(script|style|noscript|nav|footer|header|aside)[^>]*>.*?</\1>",
+    re.IGNORECASE | re.DOTALL,
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_HEADING_RE = re.compile(
+    r"<h[1-3][^>]*>(.*?)</h[1-3]>", re.IGNORECASE | re.DOTALL
+)
+_ARTICLE_RE = re.compile(
+    r"<article[^>]*>(.*?)</article>", re.IGNORECASE | re.DOTALL
+)
+_MAIN_RE = re.compile(r"<main[^>]*>(.*?)</main>", re.IGNORECASE | re.DOTALL)
 
 # Palabras clave que sugieren que la pregunta necesita información fresca.
 # Heurística simple: si aparece alguna, se dispara la búsqueda web.
@@ -93,6 +101,36 @@ def needs_web_search(text: str) -> bool:
     return any(kw in lowered for kw in _FRESH_KEYWORDS)
 
 
+def _enrich_query(query: str) -> str:
+    """Añade la fecha actual si la consulta es genérica (p. ej. 'noticias').
+
+    DDG devuelve portadas genéricas para consultas amplias; añadir la fecha
+    fuerza resultados frescos y concretos.
+    """
+    q = query.strip()
+    if not q:
+        return q
+    lowered = q.lower()
+    # Si ya incluye un año o una fecha, no tocar.
+    if re.search(r"\b20\d{2}\b", lowered):
+        return q
+    # Consultas muy cortas o genéricas: añadir fecha.
+    generic = {
+        "noticias",
+        "noticia",
+        "últimas noticias",
+        "ultimas noticias",
+        "última hora",
+        "ultima hora",
+        "actualidad",
+        "news",
+    }
+    if lowered in generic or len(q.split()) <= 2:
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        return f"{q} {today}"
+    return q
+
+
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 
@@ -101,6 +139,7 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
 
     Lanza excepción si la búsqueda falla; el llamador decide cómo degradar.
     """
+    query = _enrich_query(query)
     raw = await asyncio.wait_for(
         asyncio.to_thread(_search_sync, query, max_results),
         timeout=_TIMEOUT_S,
@@ -121,11 +160,12 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
         return ""
 
     # Fetch en paralelo de las primeras N páginas (si está habilitado).
+    # Se prefieren URLs de artículo (con ruta) sobre portadas ("/").
     excerpts: dict[str, str] = {}
     if settings.web_fetch_enabled and settings.web_fetch_max_pages > 0:
-        urls = [it["href"] for it in items if it["href"]][
-            : settings.web_fetch_max_pages
-        ]
+        candidates = [it["href"] for it in items if it["href"]]
+        candidates.sort(key=_url_specificity, reverse=True)
+        urls = candidates[: settings.web_fetch_max_pages]
         if urls:
             results = await asyncio.gather(
                 *(fetch_page_text(u) for u in urls),
@@ -207,21 +247,61 @@ async def _fetch_with_retries(url: str) -> str:
 
 
 def _extract_text(html: str) -> str:
-    """Extrae título + texto plano del HTML, truncado a web_fetch_max_chars."""
+    """Extrae título + titulares + texto plano del HTML.
+
+    Prioriza el contenido real (article/main) y los encabezados h1-h3, que
+    suelen ser los titulares de las noticias. Trunca a web_fetch_max_chars.
+    """
     title_match = _TITLE_RE.search(html)
     title = _WS_RE.sub(" ", title_match.group(1)).strip() if title_match else ""
 
-    cleaned = _SCRIPT_STYLE_RE.sub(" ", html)
+    # 1) Titulares: encabezados h1-h3 (lo más útil en portadas de noticias).
+    headings: list[str] = []
+    for m in _HEADING_RE.finditer(html):
+        h = _WS_RE.sub(" ", _TAG_RE.sub(" ", m.group(1))).strip()
+        if h and h not in headings:
+            headings.append(h)
+
+    # 2) Cuerpo: preferir <article>, luego <main>, luego todo el documento.
+    body_html = html
+    article_match = _ARTICLE_RE.search(html)
+    if article_match:
+        body_html = article_match.group(1)
+    else:
+        main_match = _MAIN_RE.search(html)
+        if main_match:
+            body_html = main_match.group(1)
+
+    cleaned = _SCRIPT_STYLE_RE.sub(" ", body_html)
     cleaned = _TAG_RE.sub(" ", cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip()
 
     limit = settings.web_fetch_max_chars
+    parts: list[str] = []
     if title:
-        body = cleaned[: max(0, limit - len(title) - 2)]
-        text = f"{title}\n{body}".strip()
-    else:
-        text = cleaned[:limit]
-    return text
+        parts.append(title)
+    if headings:
+        # Los titulares son lo más valioso: van primero y con tope propio.
+        head_block = "\n".join(f"• {h}" for h in headings[:15])
+        parts.append(head_block)
+    if cleaned:
+        parts.append(cleaned)
+
+    text = "\n".join(parts).strip()
+    return text[:limit]
+
+
+def _url_specificity(url: str) -> int:
+    """Heurística: URLs de artículo (ruta larga) puntúan más que portadas."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return 0
+    path = (parsed.path or "").strip("/")
+    if not path:
+        return 0
+    # Más segmentos y más longitud => más probable que sea un artículo.
+    return len(path) + path.count("/") * 10
 
 
 def _is_host_skipped(host: str) -> bool:

@@ -191,7 +191,11 @@ def _build_messages(
             + "\n\nResultados de búsqueda web (tiempo real):\n\n"
             + web_context
             + "\n\nUsa estos resultados para responder. Cita con [n]. "
-            "No digas que no puedes buscar en internet: ya lo hiciste."
+            "Si los extractos incluyen titulares (líneas con •), úsalos "
+            "como noticias concretas. No digas que no puedes buscar en "
+            "internet: ya lo hiciste. Si de verdad no hay titulares "
+            "concretos, dilo claramente en una frase y ofrece buscar un "
+            "tema más específico; no rellenes con descripciones de portales."
         )
     else:
         system = (
