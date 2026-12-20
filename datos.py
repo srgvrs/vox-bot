@@ -18,15 +18,19 @@ import requests
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://play.pokemonshowdown.com/data"
+_POKEAPI_URL = "https://pokeapi.co/api/v2"
 _CACHE_DIR = Path(__file__).resolve().parent / "showdown"
 _TIMEOUT = 30
-_ARCHIVOS = ("moves", "pokedex", "items", "abilities")
+_ARCHIVOS = ("moves", "pokedex", "learnsets")
 
 # Cachés en memoria (se llenan con cargar_datos()).
 moves: dict[str, Any] = {}
 pokedex: dict[str, Any] = {}
-items: dict[str, Any] = {}
-abilities: dict[str, Any] = {}
+learnsets: dict[str, Any] = {}
+
+# Nombres oficiales de items y habilidades (PokeAPI). Clave: toid(slug).
+ITEMS_N: dict[str, str] = {}
+HABS_N: dict[str, str] = {}
 
 # Colores por tipo (para el embed).
 _COLORES_TIPO: dict[str, int] = {
@@ -107,19 +111,63 @@ async def _obtener(nombre: str) -> dict[str, Any]:
     return data
 
 
+def _slug_a_nombre(slug: str) -> str:
+    """Convierte un slug de PokeAPI ('sitrus-berry') a nombre ('Sitrus Berry')."""
+    return slug.replace("-", " ").title()
+
+
+def _descargar_nombres_sync(endpoint: str) -> dict[str, str]:
+    """Descarga la lista de nombres de PokeAPI (bloqueante)."""
+    url = f"{_POKEAPI_URL}/{endpoint}?limit=3000"
+    try:
+        resp = requests.get(url, timeout=_TIMEOUT)
+        resp.raise_for_status()
+        data = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("No se pudo descargar %s: %s", url, exc)
+        return {}
+    resultados = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(resultados, list):
+        return {}
+    nombres: dict[str, str] = {}
+    for entrada in resultados:
+        if not isinstance(entrada, dict):
+            continue
+        slug = entrada.get("name")
+        if isinstance(slug, str) and slug:
+            nombres[toid(slug)] = _slug_a_nombre(slug)
+    return nombres
+
+
+async def cargar_nombres(endpoint: str, archivo: str) -> dict[str, str]:
+    """Carga (o descarga) un dict {toid(slug): Nombre} desde PokeAPI.
+
+    `endpoint` es "item" o "ability"; `archivo` es el nombre de la caché
+    en disco (p. ej. "items_nombres"). Devuelve el dict cargado.
+    """
+    data = _leer_cache(archivo)
+    if data is None:
+        data = await asyncio.to_thread(_descargar_nombres_sync, endpoint)
+        if data:
+            await asyncio.to_thread(_escribir_cache, archivo, data)
+    return data if isinstance(data, dict) else {}
+
+
 async def cargar_datos() -> None:
-    """Carga (o descarga) los cuatro JSON de Showdown en memoria."""
-    global moves, pokedex, items, abilities
+    """Carga (o descarga) los JSON de Showdown y los nombres de PokeAPI."""
+    global moves, pokedex, learnsets, ITEMS_N, HABS_N
     moves = await _obtener("moves")
     pokedex = await _obtener("pokedex")
-    items = await _obtener("items")
-    abilities = await _obtener("abilities")
+    learnsets = await _obtener("learnsets")
+    ITEMS_N = await cargar_nombres("item", "items_nombres")
+    HABS_N = await cargar_nombres("ability", "abilities_nombres")
     logger.info(
-        "Datos de Showdown cargados: moves=%d pokedex=%d items=%d abilities=%d",
+        "Datos cargados: moves=%d pokedex=%d learnsets=%d items_n=%d habs_n=%d",
         len(moves),
         len(pokedex),
-        len(items),
-        len(abilities),
+        len(learnsets),
+        len(ITEMS_N),
+        len(HABS_N),
     )
 
 
@@ -164,11 +212,97 @@ def datos_pokemon(nombre: str) -> dict[str, Any] | None:
     return _buscar(pokedex, nombre)
 
 
-def datos_item(nombre: str) -> dict[str, Any] | None:
-    """Devuelve la entrada de items.json para un item (o None)."""
-    return _buscar(items, nombre)
+def nombre_item(nombre: str) -> str:
+    """Devuelve el nombre oficial de un item (fallback al id)."""
+    return ITEMS_N.get(toid(nombre), nombre)
 
 
-def datos_habilidad(nombre: str) -> dict[str, Any] | None:
-    """Devuelve la entrada de abilities.json para una habilidad (o None)."""
-    return _buscar(abilities, nombre)
+def nombre_habilidad(nombre: str) -> str:
+    """Devuelve el nombre oficial de una habilidad (fallback al id)."""
+    return HABS_N.get(toid(nombre), nombre)
+
+
+def _es_stab(tipo_mov: str, tipos_pokemon: list[str]) -> bool:
+    """Devuelve True si el tipo del movimiento es STAB del Pokémon."""
+    return tipo_mov.lower() in {t.lower() for t in tipos_pokemon}
+
+
+def set_sugerido(pid: str) -> list[str]:
+    """Sugiere un set de 4 movimientos para un Pokémon sin datos de uso.
+
+    Filtra por movimientos de la gen 9 en learnsets.json, elige 2 STAB,
+    1 de cobertura y Protect. Devuelve una lista de nombres de movimiento
+    (vacía si no hay datos).
+    """
+    if not learnsets:
+        return []
+    entrada_pk = _buscar(pokedex, pid)
+    if not entrada_pk:
+        return []
+    tipos = entrada_pk.get("types")
+    if not isinstance(tipos, list) or not tipos:
+        return []
+    tipos_pk = [str(t) for t in tipos]
+
+    entrada_ls = learnsets.get(toid(pid))
+    if not isinstance(entrada_ls, dict):
+        return []
+    learnset = entrada_ls.get("learnset")
+    if not isinstance(learnset, dict):
+        return []
+
+    # Movimientos disponibles en gen 9 (clave "9..." en la lista de fuentes).
+    disponibles: list[str] = []
+    for mov_id, fuentes in learnset.items():
+        if not isinstance(fuentes, list):
+            continue
+        if any(isinstance(f, str) and f.startswith("9") for f in fuentes):
+            disponibles.append(mov_id)
+
+    stab: list[str] = []
+    cobertura: list[str] = []
+    tiene_protect = False
+    for mov_id in disponibles:
+        mov = moves.get(mov_id)
+        if not isinstance(mov, dict):
+            continue
+        nombre_mov = mov.get("name") or mov_id
+        if toid(nombre_mov) == "protect":
+            tiene_protect = True
+            continue
+        tipo_mov = str(mov.get("type", ""))
+        categoria = str(mov.get("category", ""))
+        bp = mov.get("basePower")
+        if categoria == "Status":
+            continue
+        if not isinstance(bp, (int, float)) or bp <= 0:
+            continue
+        if _es_stab(tipo_mov, tipos_pk):
+            stab.append(nombre_mov)
+        else:
+            cobertura.append(nombre_mov)
+
+    # Ordenar por potencia descendente para elegir los más fuertes.
+    def _potencia(nombre_mov: str) -> float:
+        mov = moves.get(toid(nombre_mov))
+        if isinstance(mov, dict):
+            bp = mov.get("basePower")
+            if isinstance(bp, (int, float)):
+                return float(bp)
+        return 0.0
+
+    stab.sort(key=_potencia, reverse=True)
+    cobertura.sort(key=_potencia, reverse=True)
+
+    elegidos: list[str] = []
+    for nombre_mov in stab[:2]:
+        if nombre_mov not in elegidos:
+            elegidos.append(nombre_mov)
+    for nombre_mov in cobertura:
+        if len(elegidos) >= 3:
+            break
+        if nombre_mov not in elegidos:
+            elegidos.append(nombre_mov)
+    if tiene_protect and len(elegidos) < 4:
+        elegidos.append("Protect")
+    return elegidos[:4]

@@ -24,6 +24,16 @@ def _nombre_oficial(diccionario: dict, nombre: str) -> str:
     return nombre
 
 
+def _nombre_item(nombre: str) -> str:
+    """Nombre oficial de un item (PokeAPI, fallback al id)."""
+    return datos.nombre_item(nombre)
+
+
+def _nombre_habilidad(nombre: str) -> str:
+    """Nombre oficial de una habilidad (PokeAPI, fallback al id)."""
+    return datos.nombre_habilidad(nombre)
+
+
 def _formatear_top(items: list[tuple[str, float]]) -> str:
     """Formatea una lista de (nombre, porcentaje) en líneas de texto."""
     if not items:
@@ -37,7 +47,7 @@ def _formatear_items(items: list[tuple[str, float]]) -> str:
         return "—"
     lineas = []
     for nombre, pct in items:
-        oficial = _nombre_oficial(datos.items, nombre)
+        oficial = _nombre_item(nombre)
         lineas.append(f"• {oficial} — {round(pct)}%")
     return "\n".join(lineas)
 
@@ -48,7 +58,7 @@ def _formatear_habilidades(items: list[tuple[str, float]]) -> str:
         return "—"
     lineas = []
     for nombre, pct in items:
-        oficial = _nombre_oficial(datos.abilities, nombre)
+        oficial = _nombre_habilidad(nombre)
         lineas.append(f"• {oficial} — {round(pct)}%")
     return "\n".join(lineas)
 
@@ -130,6 +140,38 @@ def _descripcion_stats(nombre: str) -> str:
     return linea_tipos + "Stats base: " + " · ".join(partes)
 
 
+def _tabla_movimientos_simples(nombres: list[str]) -> str:
+    """Devuelve una tabla en bloque de código con una lista de movimientos."""
+    if not nombres:
+        return "—"
+    filas: list[tuple[str, str, str, str, str]] = []
+    for nombre in nombres:
+        entrada = datos.moves.get(datos.toid(nombre))
+        if isinstance(entrada, dict):
+            oficial = entrada.get("name") or nombre
+            tipo = str(entrada.get("type", "—"))
+            cat = _categoria_corta(str(entrada.get("category", "")))
+            bp = entrada.get("basePower")
+            pot = str(bp) if isinstance(bp, (int, float)) and bp > 0 else "—"
+            acc = entrada.get("accuracy")
+            prec = str(acc) if isinstance(acc, (int, float)) and acc > 0 else "—"
+        else:
+            oficial, tipo, cat, pot, prec = nombre, "—", "—", "—", "—"
+        filas.append((oficial, tipo, cat, pot, prec))
+
+    encabezado = ("Movimiento", "Tipo", "Cat", "Pot", "Prec")
+    anchos = [
+        max(len(encabezado[i]), *(len(f[i]) for f in filas)) for i in range(5)
+    ]
+
+    def _fila(cols: tuple[str, ...]) -> str:
+        return "  ".join(c.ljust(anchos[i]) for i, c in enumerate(cols))
+
+    lineas = [_fila(encabezado), _fila(tuple("-" * a for a in anchos))]
+    lineas.extend(_fila(f) for f in filas)
+    return "```\n" + "\n".join(lineas) + "\n```"
+
+
 def embed_ficha(f: dict, pagina_movs: int = 0) -> discord.Embed:
     """Construye el embed de /ficha a partir del dict devuelto por meta.ficha()."""
     nombre = f["nombre"]
@@ -177,6 +219,65 @@ def embed_ficha(f: dict, pagina_movs: int = 0) -> discord.Embed:
         value=_formatear_companeros(f["companeros"]),
         inline=False,
     )
+
+    info = meta.meta_info()
+    if info:
+        partes = []
+        if info.get("mes"):
+            partes.append(f"Mes: {info['mes']}")
+        if info.get("rating"):
+            partes.append(f"Rating: {info['rating']}")
+        if partes:
+            embed.set_footer(text=" · ".join(partes))
+    return embed
+
+
+def embed_ficha_sin_uso(nombre: str) -> discord.Embed | None:
+    """Embed de respaldo cuando el Pokémon está en pokedex pero no en meta.
+
+    Muestra tipos, stats base, sprite, habilidades y un set sugerido.
+    Devuelve None si el Pokémon tampoco está en pokedex.json.
+    """
+    entrada = datos.datos_pokemon(nombre)
+    if not entrada:
+        return None
+
+    nombre_oficial = entrada.get("name") or nombre
+    tipos = entrada.get("types")
+    tipo_principal = str(tipos[0]) if isinstance(tipos, list) and tipos else None
+
+    embed = discord.Embed(
+        title=f"Ficha: {nombre_oficial}",
+        color=discord.Color(datos.color_por_tipo(tipo_principal)),
+    )
+    embed.set_thumbnail(url=datos.sprite_url(nombre_oficial))
+
+    descripcion = _descripcion_stats(nombre_oficial)
+    if descripcion:
+        embed.description = descripcion
+
+    embed.add_field(
+        name="Aviso",
+        value="Sin datos de uso en este formato/rating.",
+        inline=False,
+    )
+
+    habs = entrada.get("abilities")
+    if isinstance(habs, dict) and habs:
+        lineas = [f"• {datos.nombre_habilidad(h)}" for h in habs.values()]
+        embed.add_field(
+            name="Habilidades",
+            value="\n".join(lineas),
+            inline=True,
+        )
+
+    sugeridos = datos.set_sugerido(nombre_oficial)
+    if sugeridos:
+        embed.add_field(
+            name="Set sugerido",
+            value=_tabla_movimientos_simples(sugeridos),
+            inline=False,
+        )
 
     info = meta.meta_info()
     if info:
@@ -265,8 +366,12 @@ class Ficha(commands.Cog):
     ) -> None:
         await interaction.response.defer()
         try:
-            datos = meta.ficha(pokemon)
-            if datos is None:
+            ficha_datos = meta.ficha(pokemon)
+            if ficha_datos is None:
+                embed_respaldo = embed_ficha_sin_uso(pokemon)
+                if embed_respaldo is not None:
+                    await interaction.followup.send(embed=embed_respaldo)
+                    return
                 diag = meta.diagnostico()
                 if not diag.get("ok"):
                     mensaje = (
@@ -283,10 +388,10 @@ class Ficha(commands.Cog):
                 await interaction.followup.send(mensaje, ephemeral=True)
                 return
 
-            embed = embed_ficha(datos)
-            movimientos = datos.get("movimientos") or []
+            embed = embed_ficha(ficha_datos)
+            movimientos = ficha_datos.get("movimientos") or []
             if len(movimientos) > _MOVES_POR_PAGINA:
-                view = _MovsView(datos, interaction.user.id)
+                view = _MovsView(ficha_datos, interaction.user.id)
                 await interaction.followup.send(embed=embed, view=view)
             else:
                 await interaction.followup.send(embed=embed)
