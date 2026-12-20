@@ -1,3 +1,47 @@
+# Palabras que sugieren que la consulta necesita datos actuales de la web.
+_WEB_SEARCH_KEYWORDS = (
+    "noticia",
+    "noticias",
+    "última hora",
+    "ultima hora",
+    "hoy",
+    "ayer",
+    "esta semana",
+    "este mes",
+    "este año",
+    "actual",
+    "actualmente",
+    "precio",
+    "cotización",
+    "cotizacion",
+    "clima",
+    "tiempo",
+    "resultado",
+    "marcador",
+    "quién ganó",
+    "quien gano",
+    "cuándo",
+    "cuando",
+    "dónde",
+    "donde",
+    "qué pasó",
+    "que paso",
+    "últimos",
+    "ultimos",
+    "reciente",
+    "recientes",
+    "2024",
+    "2025",
+    "2026",
+)
+
+
+def needs_web_search(text: str) -> bool:
+    """Heurística: True si la consulta parece requerir datos actuales de la web."""
+    lowered = text.lower()
+    return any(kw in lowered for kw in _WEB_SEARCH_KEYWORDS)
+
+
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 
