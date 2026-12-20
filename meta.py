@@ -1,6 +1,7 @@
 """Descarga y consulta de estadísticas de Smogon (formato chaos)."""
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 from datetime import date
@@ -143,11 +144,8 @@ def _top_porcentajes(
     return valores[:limite]
 
 
-def ficha(nombre: str) -> dict[str, Any] | None:
-    """Devuelve el top de habilidades, items, movimientos y compañeros.
-
-    Lee meta.json. Devuelve None si el Pokémon no está en los datos.
-    """
+def _cargar_pokemon() -> dict[str, Any] | None:
+    """Carga el dict Pokémon -> stats desde meta.json (o None si falla)."""
     if not _META_PATH.exists():
         return None
     try:
@@ -155,15 +153,31 @@ def ficha(nombre: str) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError) as exc:
         logger.warning("No se pudo leer meta.json: %s", exc)
         return None
-
-    # meta.json guarda directamente el dict Pokémon -> stats (sin wrapper "data").
     pokemon = data.get("data", data)
-    if not isinstance(pokemon, dict):
+    return pokemon if isinstance(pokemon, dict) else None
+
+
+def _buscar_clave(pokemon: dict[str, Any], nombre: str) -> str | None:
+    """Busca una clave de Pokémon de forma tolerante (case + typo leve)."""
+    claves = {k.lower(): k for k in pokemon}
+    n = nombre.strip().lower()
+    if n in claves:
+        return claves[n]
+    cercanos = difflib.get_close_matches(n, claves.keys(), n=1, cutoff=0.7)
+    return claves[cercanos[0]] if cercanos else None
+
+
+def ficha(nombre: str) -> dict[str, Any] | None:
+    """Devuelve el top de habilidades, items, movimientos y compañeros.
+
+    Lee meta.json. Devuelve None si el Pokémon no está en los datos.
+    La búsqueda es tolerante a mayúsculas y a errores de tipeo leves.
+    """
+    pokemon = _cargar_pokemon()
+    if pokemon is None:
         return None
 
-    clave = next(
-        (k for k in pokemon if k.lower() == nombre.lower()), None
-    )
+    clave = _buscar_clave(pokemon, nombre)
     if clave is None:
         return None
 
@@ -177,4 +191,16 @@ def ficha(nombre: str) -> dict[str, Any] | None:
         "items": _top_porcentajes(entrada.get("Items", {}), 4),
         "movimientos": _top_porcentajes(entrada.get("Moves", {}), 6),
         "companeros": _top_porcentajes(entrada.get("Teammates", {}), 6),
+    }
+
+
+def diagnostico() -> dict[str, Any]:
+    """Devuelve un resumen de meta.json para diagnóstico rápido."""
+    pokemon = _cargar_pokemon()
+    if pokemon is None:
+        return {"ok": False, "motivo": "meta.json ausente o ilegible"}
+    return {
+        "ok": True,
+        "total": len(pokemon),
+        "ejemplos": list(pokemon)[:15],
     }

@@ -35,12 +35,20 @@ class Ficha(commands.Cog):
         try:
             datos = meta.ficha(pokemon)
             if datos is None:
-                await interaction.followup.send(
-                    f"No se encontró **{pokemon}** en los datos de Smogon. "
-                    "Prueba con el nombre en inglés o ejecuta `/ficha` tras "
-                    "actualizar los datos.",
-                    ephemeral=True,
-                )
+                diag = meta.diagnostico()
+                if not diag.get("ok"):
+                    mensaje = (
+                        "No hay datos de Smogon cargados (`meta.json` ausente "
+                        "o ilegible). Ejecuta la actualización de meta primero."
+                    )
+                else:
+                    mensaje = (
+                        f"No hay datos de uso para **{pokemon}** en este "
+                        "formato/rating. Puede ser un Pokémon poco usado o no "
+                        "legal en esta regulación. Prueba con el nombre en "
+                        "inglés de Showdown (ej. `Urshifu-Rapid-Strike`)."
+                    )
+                await interaction.followup.send(mensaje, ephemeral=True)
                 return
 
             embed = discord.Embed(
