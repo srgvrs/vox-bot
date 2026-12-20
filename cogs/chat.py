@@ -144,7 +144,7 @@ def _split_message(text: str) -> list[str]:
 def _cost_footer(result: Any) -> str:
     if result.cost_usd is None:
         return ""
-    return f"\n\n*~${result.cost_usd:.6f} · {result.provider}:{result.model}*"
+    return f"\n-# ~${result.cost_usd:.6f} · {result.model}"
 
 
 def _looks_like_no_answer(text: str | None) -> bool:
