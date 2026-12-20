@@ -13,19 +13,14 @@ import meta
 logger = logging.getLogger(__name__)
 
 
-def _barra(pct: float, ancho: int = 8) -> str:
-    """Devuelve una barra ▰▱ de `ancho` caracteres según el porcentaje."""
-    llenos = max(0, min(ancho, round(pct / 100 * ancho)))
-    return "▰" * llenos + "▱" * (ancho - llenos)
-
-
 def _nombre_oficial(diccionario: dict, nombre: str) -> str:
     """Devuelve el nombre oficial de una entrada de Showdown (fallback al id)."""
-    entrada = diccionario.get(datos.toid(nombre))
-    if isinstance(entrada, dict):
-        oficial = entrada.get("name")
-        if isinstance(oficial, str) and oficial:
-            return oficial
+    for clave in (datos.toid(nombre), nombre, nombre.lower()):
+        entrada = diccionario.get(clave)
+        if isinstance(entrada, dict):
+            oficial = entrada.get("name")
+            if isinstance(oficial, str) and oficial:
+                return oficial
     return nombre
 
 
@@ -37,24 +32,24 @@ def _formatear_top(items: list[tuple[str, float]]) -> str:
 
 
 def _formatear_items(items: list[tuple[str, float]]) -> str:
-    """Formatea items/habilidades con nombre oficial, barra y % entero."""
+    """Formatea items con nombre oficial y % entero."""
     if not items:
         return "—"
     lineas = []
     for nombre, pct in items:
         oficial = _nombre_oficial(datos.items, nombre)
-        lineas.append(f"{oficial} {_barra(pct)} {round(pct)}%")
+        lineas.append(f"• {oficial} — {round(pct)}%")
     return "\n".join(lineas)
 
 
 def _formatear_habilidades(items: list[tuple[str, float]]) -> str:
-    """Formatea habilidades con nombre oficial, barra y % entero."""
+    """Formatea habilidades con nombre oficial y % entero."""
     if not items:
         return "—"
     lineas = []
     for nombre, pct in items:
         oficial = _nombre_oficial(datos.abilities, nombre)
-        lineas.append(f"{oficial} {_barra(pct)} {round(pct)}%")
+        lineas.append(f"• {oficial} — {round(pct)}%")
     return "\n".join(lineas)
 
 
@@ -70,12 +65,22 @@ def _categoria_corta(cat: str) -> str:
     return {"Physical": "Fís", "Special": "Esp", "Status": "Est"}.get(cat, cat or "—")
 
 
-def _tabla_movimientos(movimientos: list[tuple[str, float]]) -> str:
-    """Devuelve una tabla en bloque de código con los movimientos."""
+_MOVES_POR_PAGINA = 6
+
+
+def _tabla_movimientos(
+    movimientos: list[tuple[str, float]], pagina: int = 0
+) -> str:
+    """Devuelve una tabla en bloque de código con una página de movimientos."""
     if not movimientos:
         return "—"
+    inicio = pagina * _MOVES_POR_PAGINA
+    trozo = movimientos[inicio : inicio + _MOVES_POR_PAGINA]
+    if not trozo:
+        return "—"
+
     filas: list[tuple[str, str, str, str, str, str]] = []
-    for nombre, pct in movimientos:
+    for nombre, pct in trozo:
         entrada = datos.moves.get(datos.toid(nombre))
         if isinstance(entrada, dict):
             oficial = entrada.get("name") or nombre
@@ -125,7 +130,7 @@ def _descripcion_stats(nombre: str) -> str:
     return linea_tipos + "Stats base: " + " · ".join(partes)
 
 
-def embed_ficha(f: dict) -> discord.Embed:
+def embed_ficha(f: dict, pagina_movs: int = 0) -> discord.Embed:
     """Construye el embed de /ficha a partir del dict devuelto por meta.ficha()."""
     nombre = f["nombre"]
     entrada = datos.datos_pokemon(nombre)
@@ -155,9 +160,15 @@ def embed_ficha(f: dict) -> discord.Embed:
     )
 
     movimientos = f.get("movimientos") or []
+    total_paginas = max(
+        1, (len(movimientos) + _MOVES_POR_PAGINA - 1) // _MOVES_POR_PAGINA
+    )
+    titulo_movs = "Movimientos"
+    if total_paginas > 1:
+        titulo_movs = f"Movimientos ({pagina_movs + 1}/{total_paginas})"
     embed.add_field(
-        name="Movimientos",
-        value=_tabla_movimientos(movimientos),
+        name=titulo_movs,
+        value=_tabla_movimientos(movimientos, pagina_movs),
         inline=False,
     )
 
@@ -177,6 +188,67 @@ def embed_ficha(f: dict) -> discord.Embed:
         if partes:
             embed.set_footer(text=" · ".join(partes))
     return embed
+
+
+class _MovsView(discord.ui.View):
+    """Botones ◀/▶ para paginar la tabla de movimientos."""
+
+    def __init__(
+        self,
+        ficha: dict,
+        author_id: int,
+        pagina: int = 0,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.ficha = ficha
+        self.author_id = author_id
+        self.pagina = pagina
+        self.total_paginas = max(
+            1,
+            (len(ficha.get("movimientos") or []) + _MOVES_POR_PAGINA - 1)
+            // _MOVES_POR_PAGINA,
+        )
+        self._actualizar_botones()
+
+    def _actualizar_botones(self) -> None:
+        self.prev.disabled = self.pagina <= 0
+        self.next.disabled = self.pagina >= self.total_paginas - 1
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar estos botones.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
+    async def prev(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.pagina > 0:
+            self.pagina -= 1
+        self._actualizar_botones()
+        await interaction.response.edit_message(
+            embed=embed_ficha(self.ficha, self.pagina), view=self
+        )
+
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
+    async def next(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.pagina < self.total_paginas - 1:
+            self.pagina += 1
+        self._actualizar_botones()
+        await interaction.response.edit_message(
+            embed=embed_ficha(self.ficha, self.pagina), view=self
+        )
 
 
 class Ficha(commands.Cog):
@@ -212,7 +284,12 @@ class Ficha(commands.Cog):
                 return
 
             embed = embed_ficha(datos)
-            await interaction.followup.send(embed=embed)
+            movimientos = datos.get("movimientos") or []
+            if len(movimientos) > _MOVES_POR_PAGINA:
+                view = _MovsView(datos, interaction.user.id)
+                await interaction.followup.send(embed=embed, view=view)
+            else:
+                await interaction.followup.send(embed=embed)
         except Exception as exc:
             logger.exception("Error en /ficha: %s", exc)
             await interaction.followup.send(
