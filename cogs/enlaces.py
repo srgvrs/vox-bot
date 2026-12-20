@@ -294,6 +294,20 @@ class Enlaces(commands.Cog):
             if categoria == "chat":
                 # El cog Chat se encarga de esta mención.
                 return
+            if categoria == "toggle":
+                text_only = message.content
+                if self.bot.user is not None:
+                    for mention in (
+                        f"<@{self.bot.user.id}>",
+                        f"<@!{self.bot.user.id}>",
+                    ):
+                        text_only = text_only.replace(mention, " ")
+                toggle = _detect_toggle(text_only.strip())
+                if toggle is None:
+                    # No debería ocurrir; cae al chat como salvaguarda.
+                    return
+                await self._handle_toggle(message, toggle)
+                return
             if categoria == "enlace":
                 url = _extract_video_url(message.content)
                 if url is None:

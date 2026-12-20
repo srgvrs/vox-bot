@@ -5,11 +5,12 @@ no hace red ni await. Devuelve una de estas categorías:
 
 - "ficha": petición de ficha de un Pokémon ("ficha"/"stats" + nombre que
   se resuelve con buena confianza contra meta y pokedex).
+- "toggle": frase de activar/desactivar el modo automático de mensajes.
 - "enlace": el mensaje contiene una URL http/https.
 - "chat": cualquier otra mención con texto.
 - None: el mensaje no menciona al bot o lo envió un bot.
 
-Orden de evaluación: ficha, enlace, chat.
+Orden de evaluación: ficha, toggle, enlace, chat.
 """
 import difflib
 import re
@@ -18,6 +19,10 @@ import unicodedata
 import discord
 
 _URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+
+# Verbos de activar/desactivar mensajes (sin acentos, minúsculas).
+_ACTIVAR_VERBS = ("activa", "activar", "enciende")
+_DESACTIVAR_VERBS = ("desactiva", "desactivar", "apaga")
 
 # Patrón de petición de ficha: "ficha"/"stats" + opcional "de"/"del"/"pokemon"
 # + nombre del Pokémon.
@@ -106,6 +111,18 @@ def _es_peticion_ficha(texto: str) -> bool:
     return _resolver_nombre_pokemon(nombre)
 
 
+def _es_toggle(texto: str) -> bool:
+    """Devuelve True si el texto es una frase de activar/desactivar mensajes."""
+    norm = _normalize(texto)
+    for verb in _ACTIVAR_VERBS:
+        if norm.startswith(verb):
+            return True
+    for verb in _DESACTIVAR_VERBS:
+        if norm.startswith(verb):
+            return True
+    return False
+
+
 def clasificar_mencion(
     message: discord.Message, bot_user: discord.abc.User | None
 ) -> str | None:
@@ -127,9 +144,13 @@ def clasificar_mencion(
     if text_only and _es_peticion_ficha(text_only):
         return "ficha"
 
-    # 2) Enlace.
+    # 2) Toggle de mensajes (activar/desactivar).
+    if text_only and _es_toggle(text_only):
+        return "toggle"
+
+    # 3) Enlace.
     if _URL_RE.search(content):
         return "enlace"
 
-    # 3) Cualquier otra mención con texto (o vacía) va al chat.
+    # 4) Cualquier otra mención con texto (o vacía) va al chat.
     return "chat"
