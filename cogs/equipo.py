@@ -7,6 +7,7 @@ se valida la entrada y se construyen las respuestas de Discord.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 import discord
@@ -20,6 +21,23 @@ logger = logging.getLogger(__name__)
 
 _MAX_POKEMON = 6
 _MAX_SUGERENCIAS = 25
+_PASTE_COOLDOWN_SECONDS = 30
+_paste_cooldowns: dict[int, float] = {}
+
+
+def _paste_cooldown_restante(user_id: int) -> int:
+    """Devuelve los segundos restantes de cooldown de paste para el usuario."""
+    ahora = time.monotonic()
+    ultimo = _paste_cooldowns.get(user_id)
+    if ultimo is None:
+        return 0
+    restante = _PASTE_COOLDOWN_SECONDS - (ahora - ultimo)
+    return int(restante) if restante > 0 else 0
+
+
+def _marcar_paste_cooldown(user_id: int) -> None:
+    """Registra el uso de paste para el usuario."""
+    _paste_cooldowns[user_id] = time.monotonic()
 
 
 def _toid(nombre: str) -> str:
@@ -356,6 +374,102 @@ class Equipo(commands.Cog):
             return
         await interaction.response.send_message(
             f"Código `{codigo}` revocado.", ephemeral=True
+        )
+
+    @grupo.command(
+        name="importar_paste",
+        description="Importa un equipo desde una URL de pokepast.es.",
+    )
+    @app_commands.describe(url="URL del paste (https://pokepast.es/<id>).")
+    async def importar_paste(
+        self, interaction: discord.Interaction, url: str
+    ) -> None:
+        """Descarga un paste de pokepast.es y lo guarda como equipo."""
+        restante = _paste_cooldown_restante(interaction.user.id)
+        if restante > 0:
+            await interaction.response.send_message(
+                f"Espera {restante} s antes de volver a importar un paste.",
+                ephemeral=True,
+            )
+            return
+        _marcar_paste_cooldown(interaction.user.id)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            sets = await equipos.importar_pokepaste(url)
+        except ValueError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error descargando paste")
+            await interaction.followup.send(
+                "No se pudo descargar el paste. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        try:
+            equipos.validar_sets(sets)
+        except equipos.ValidacionError as exc:
+            await interaction.followup.send(
+                f"El paste no es válido: {exc}", ephemeral=True
+            )
+            return
+        nombre = "Paste importado"
+        existente = await equipos.obtener(interaction.user.id, nombre)
+        if existente is not None:
+            sufijo = 2
+            while True:
+                candidato = f"{nombre} ({sufijo})"
+                if await equipos.obtener(interaction.user.id, candidato) is None:
+                    nombre = candidato
+                    break
+                sufijo += 1
+        try:
+            await equipos.guardar(interaction.user.id, nombre, sets)
+        except equipos.LimiteEquiposError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+        except equipos.ValidacionError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error guardando paste")
+            await interaction.followup.send(
+                "No se pudo guardar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            f"Equipo importado como **{nombre}** "
+            f"({len(sets)}/{_MAX_POKEMON} Pokémon).",
+            ephemeral=True,
+        )
+
+    @grupo.command(
+        name="exportar_paste",
+        description="Exporta un equipo en formato paste de Showdown.",
+    )
+    @app_commands.describe(equipo="Nombre del equipo.")
+    async def exportar_paste(
+        self, interaction: discord.Interaction, equipo: str
+    ) -> None:
+        """Exporta el equipo como paste de Showdown."""
+        equipo = equipo.strip()
+        actual = await equipos.obtener(interaction.user.id, equipo)
+        if actual is None:
+            await interaction.response.send_message(
+                f"No tienes un equipo llamado **{equipo}**.", ephemeral=True
+            )
+            return
+        if not actual.sets:
+            await interaction.response.send_message(
+                "El equipo está vacío.", ephemeral=True
+            )
+            return
+        texto = equipos.exportar_pokepaste(actual)
+        if len(texto) > 1900:
+            texto = texto[:1900] + "\n…"
+        await interaction.response.send_message(
+            f"```\n{texto}\n```", ephemeral=True
         )
 
     @grupo.command(name="importar", description="Importa un equipo compartido.")
