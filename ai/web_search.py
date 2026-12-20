@@ -101,49 +101,99 @@ def needs_web_search(text: str) -> bool:
     return any(kw in lowered for kw in _FRESH_KEYWORDS)
 
 
-def _enrich_query(query: str) -> str:
-    """Añade la fecha actual si la consulta es genérica (p. ej. 'noticias').
+# Palabras de relleno que no aportan tema a una consulta de noticias.
+_FILLER_WORDS = {
+    "una", "un", "unos", "unas", "el", "la", "los", "las", "de", "del",
+    "que", "qué", "cual", "cuál", "como", "cómo", "cuando", "cuándo",
+    "reciente", "recientes", "nueva", "nuevo", "nuevas", "nuevos",
+    "actual", "actuales", "hoy", "ahora", "última", "ultima", "últimas",
+    "ultimas", "último", "ultimo", "últimos", "ultimos", "hora",
+    "noticia", "noticias", "news", "dime", "dame", "muéstrame",
+    "muestrame", "enséñame", "ensename", "cuéntame", "cuentame",
+    "busca", "buscar", "encuentra", "quiero", "ver", "saber",
+    "sobre", "acerca", "algo", "algunas", "algunos", "por", "favor",
+    "favor", "me", "te", "se", "lo", "le", "y", "o", "a", "en", "con",
+}
 
-    DDG devuelve portadas genéricas para consultas amplias; añadir la fecha
-    fuerza resultados frescos y concretos.
+# Palabras que indican que el usuario quiere noticias (no un tema concreto).
+_NEWS_HINTS = (
+    "noticia", "noticias", "última hora", "ultima hora",
+    "últimas noticias", "ultimas noticias", "actualidad",
+    "qué pasa", "que pasa", "novedades", "titulares",
+)
+
+
+def _looks_like_news_query(query: str) -> bool:
+    """True si la consulta pide noticias genéricas (no un tema concreto)."""
+    lowered = query.lower()
+    if not any(h in lowered for h in _NEWS_HINTS):
+        return False
+    # Si además hay un tema sustantivo (más allá de relleno), no es genérica.
+    tokens = re.findall(r"[a-záéíóúñü]+", lowered)
+    meaningful = [t for t in tokens if t not in _FILLER_WORDS and len(t) > 2]
+    return len(meaningful) == 0
+
+
+def _strip_filler(query: str) -> str:
+    """Quita palabras de relleno para quedarse con el tema real."""
+    tokens = re.findall(r"[A-Za-zÁÉÍÓÚÑÜáéíóúñü0-9]+", query)
+    kept = [t for t in tokens if t.lower() not in _FILLER_WORDS]
+    return " ".join(kept).strip()
+
+
+def _enrich_query(query: str) -> str:
+    """Limpia la consulta y añade la fecha si es genérica.
+
+    - Quita relleno ('una noticia reciente' -> '').
+    - Si queda vacío, usa 'última hora' + fecha para forzar resultados frescos.
+    - Si ya incluye un año, no toca.
     """
     q = query.strip()
     if not q:
         return q
-    lowered = q.lower()
-    # Si ya incluye un año o una fecha, no tocar.
-    if re.search(r"\b20\d{2}\b", lowered):
+    if re.search(r"\b20\d{2}\b", q):
         return q
-    # Consultas muy cortas o genéricas: añadir fecha.
-    generic = {
-        "noticias",
-        "noticia",
-        "últimas noticias",
-        "ultimas noticias",
-        "última hora",
-        "ultima hora",
-        "actualidad",
-        "news",
-    }
-    if lowered in generic or len(q.split()) <= 2:
-        today = time.strftime("%Y-%m-%d", time.gmtime())
-        return f"{q} {today}"
-    return q
+
+    cleaned = _strip_filler(q)
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if not cleaned:
+        # Consulta genérica de noticias: usar término de actualidad + fecha.
+        return f"última hora {today}"
+    if len(cleaned.split()) <= 2:
+        return f"{cleaned} {today}"
+    return cleaned
 
 
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 
-    Incluye el snippet de DDG y, si el fetch está habilitado, un extracto del
-    contenido real de las páginas más relevantes.
+    - Si la consulta es de noticias genéricas, usa el endpoint de noticias de
+      DDG (devuelve artículos reales con título, fuente y fecha).
+    - Si no, usa la búsqueda web normal.
+    - Si el fetch está habilitado, añade un extracto del contenido real de las
+      páginas más relevantes.
 
     Lanza excepción si la búsqueda falla; el llamador decide cómo degradar.
     """
-    query = _enrich_query(query)
-    raw = await asyncio.wait_for(
-        asyncio.to_thread(_search_sync, query, max_results),
-        timeout=_TIMEOUT_S,
-    )
+    is_news = _looks_like_news_query(query)
+    enriched = _enrich_query(query)
+
+    raw: list[dict] = []
+    if is_news:
+        try:
+            raw = await asyncio.wait_for(
+                asyncio.to_thread(_search_news_sync, enriched, max_results),
+                timeout=_TIMEOUT_S,
+            )
+        except Exception:
+            logger.exception("Búsqueda de noticias falló; se intenta búsqueda web")
+            raw = []
+
+    if not raw:
+        raw = await asyncio.wait_for(
+            asyncio.to_thread(_search_sync, enriched, max_results),
+            timeout=_TIMEOUT_S,
+        )
     if not raw:
         return ""
 
@@ -151,10 +201,21 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     for item in raw:
         title = (item.get("title") or "").strip()
         body = (item.get("body") or "").strip()
-        href = (item.get("href") or "").strip()
+        # El endpoint de noticias usa 'url' y 'source'/'date' en vez de 'href'.
+        href = (item.get("href") or item.get("url") or "").strip()
+        source = (item.get("source") or "").strip()
+        date = (item.get("date") or "").strip()
         if not title and not body:
             continue
-        items.append({"title": title, "body": body, "href": href})
+        items.append(
+            {
+                "title": title,
+                "body": body,
+                "href": href,
+                "source": source,
+                "date": date,
+            }
+        )
 
     if not items:
         return ""
@@ -177,7 +238,15 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
 
     lines: list[str] = []
     for i, item in enumerate(items, start=1):
-        block = f"[{i}] {item['title']}\n{item['body']}\n{item['href']}".strip()
+        header = f"[{i}] {item['title']}"
+        meta_parts: list[str] = []
+        if item.get("source"):
+            meta_parts.append(item["source"])
+        if item.get("date"):
+            meta_parts.append(item["date"])
+        if meta_parts:
+            header += f" ({' · '.join(meta_parts)})"
+        block = f"{header}\n{item['body']}\n{item['href']}".strip()
         excerpt = excerpts.get(item["href"])
         if excerpt:
             block += f"\n--- Extracto de la página ---\n{excerpt}"
@@ -329,6 +398,16 @@ def _record_host_success(host: str) -> None:
 def _search_sync(query: str, max_results: int) -> list[dict]:
     # ddgs es bloqueante: se ejecuta en un hilo aparte.
     return DDGS().text(
+        query=query,
+        safesearch="moderate",
+        max_results=max_results,
+        backend="auto",
+    )
+
+
+def _search_news_sync(query: str, max_results: int) -> list[dict]:
+    """Búsqueda en el endpoint de noticias de DDG (artículos reales con fecha)."""
+    return DDGS().news(
         query=query,
         safesearch="moderate",
         max_results=max_results,
