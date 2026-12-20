@@ -139,6 +139,8 @@ class Settings:
     allowed_guild_ids: tuple[int, ...] = tuple(
         int(x) for x in os.getenv("ALLOWED_GUILD_IDS", "").replace(" ", "").split(",") if x.isdigit()
     )
+    # Servidor de desarrollo para sincronizar comandos al instante (0 = global).
+    dev_guild_id: int = _int("DEV_GUILD_ID", 0)
     serper_daily_limit: int = _int("SERPER_DAILY_LIMIT", 50)
 
     # Administración / monitoreo

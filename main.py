@@ -32,6 +32,7 @@ COGS = [
     "cogs.mensajes",
     "cogs.chat",
     "cogs.ficha",
+    "cogs.equipo",
 ]
 
 _SHUTDOWN_TIMEOUT_SECONDS = 30
@@ -46,7 +47,12 @@ class MediaBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         for cog in COGS:
-            await self.load_extension(cog)
+            try:
+                await self.load_extension(cog)
+            except Exception:
+                logging.exception("Fallo al cargar el cog %s", cog)
+                raise
+            logging.info("cog cargado: %s", cog)
         await video_queue.start()
         video_cache.start()
         meta_module.cargar_meta()
@@ -56,7 +62,23 @@ class MediaBot(commands.Bot):
         await _log_versions()
         self.tree.on_error = self._on_tree_error
         self.tree.error(self._on_app_command_error)
-        if settings.allowed_guild_ids:
+        _log_tree_commands(self.tree)
+        if settings.dev_guild_id:
+            guild = discord.Object(id=settings.dev_guild_id)
+            self.tree.copy_global_to(guild=guild)
+            try:
+                synced = await self.tree.sync(guild=guild)
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                logging.error(
+                    "No se pudieron sincronizar los comandos en el servidor de "
+                    "desarrollo %s: %s. Causa probable: ID de servidor incorrecto "
+                    "o el bot no fue invitado con el scope 'applications.commands'.",
+                    settings.dev_guild_id,
+                    exc,
+                )
+            else:
+                _log_synced_commands(synced, scope=f"guild {settings.dev_guild_id}")
+        elif settings.allowed_guild_ids:
             for guild_id in settings.allowed_guild_ids:
                 guild = discord.Object(id=guild_id)
                 self.tree.copy_global_to(guild=guild)
@@ -252,6 +274,22 @@ def _log_synced_commands(
         scope,
         len(names),
         ", ".join(names) if names else "(ninguno)",
+    )
+
+
+def _log_tree_commands(tree: app_commands.CommandTree) -> None:
+    """Registra todos los comandos y grupos del árbol antes de sincronizar."""
+    lineas: list[str] = []
+    for cmd in tree.get_commands():
+        if isinstance(cmd, app_commands.Group):
+            subs = ", ".join(sub.name for sub in cmd.commands)
+            lineas.append(f"{cmd.name} [{subs}]")
+        else:
+            lineas.append(cmd.name)
+    logging.info(
+        "Comandos en el árbol antes de sincronizar: %d -> %s",
+        len(lineas),
+        ", ".join(lineas) if lineas else "(ninguno)",
     )
 
 
