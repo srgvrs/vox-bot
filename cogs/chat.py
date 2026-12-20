@@ -19,7 +19,11 @@ from ai.client import (
     daily_usage,
 )
 from ai.charts import extract_chart_spec, needs_chart, render_chart
-from ai.web_search import needs_web_search, search_context, search_results
+from ai.web_search import (
+    needs_web_search,
+    search_context,
+    search_results,
+)
 from config import settings
 from media.downloader import _host_allowed
 from utils.chat_store import store
