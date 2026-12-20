@@ -24,6 +24,7 @@ _MAX_RETRIES = 2
 _REQUESTS_TIMEOUT = 30
 _MESES_A_MIRAR = 3
 _META_MAX_AGE_DAYS = 30
+_RATING_VGC = 1760
 
 # Diccionario en memoria con los datos de meta.json. Se modifica in-place
 # (clear/update) para que las referencias existentes sigan siendo válidas.
@@ -307,7 +308,9 @@ async def actualizar_meta() -> Path:
             continue
         await asyncio.to_thread(_escribir_atomico, _META_PATH, pokemon)
         _meta_info.clear()
-        _meta_info.update({"mes": mes, "rating": rating, "formato": archivo})
+        _meta_info.update(
+            {"mes": mes, "rating": _RATING_VGC, "formato": archivo}
+        )
         logger.info(
             "meta.json actualizado desde %s (%d Pokémon)", url, len(pokemon)
         )
