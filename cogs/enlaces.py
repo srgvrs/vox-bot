@@ -1,4 +1,5 @@
 """Cog de enlaces: modo mención y modo automático para /video."""
+import asyncio
 import logging
 import re
 import time
@@ -18,6 +19,41 @@ from utils.permisos import es_admin
 logger = logging.getLogger(__name__)
 
 _URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+
+# Patrón de petición de ficha por mención:
+# "ficha" / "stats" + opcional "de"/"del"/"pokemon" + nombre.
+_FICHA_RE = re.compile(
+    r"^\s*(?:ficha|stats)\s+(?:(?:de|del|pokemon)\s+)?(.+?)\s*$",
+    re.IGNORECASE,
+)
+
+# Cooldown de fichas por mención (5 s por usuario).
+_FICHA_COOLDOWN_SECONDS = 5
+_ficha_cooldowns: dict[int, float] = {}
+
+
+def _ficha_cooldown_restante(user_id: int) -> int:
+    """Devuelve los segundos restantes de cooldown de ficha por mención."""
+    ahora = time.monotonic()
+    ultimo = _ficha_cooldowns.get(user_id)
+    if ultimo is None:
+        return 0
+    restante = _FICHA_COOLDOWN_SECONDS - (ahora - ultimo)
+    return int(restante) if restante > 0 else 0
+
+
+def _marcar_ficha_cooldown(user_id: int) -> None:
+    """Registra el uso de ficha por mención para el usuario."""
+    _ficha_cooldowns[user_id] = time.monotonic()
+
+
+def _extraer_peticion_ficha(texto: str) -> str | None:
+    """Devuelve el nombre del Pokémon si el texto es una petición de ficha."""
+    match = _FICHA_RE.match(texto)
+    if not match:
+        return None
+    nombre = match.group(1).strip()
+    return nombre or None
 
 # Verbos de activar/desactivar mensajes (sin acentos, minúsculas).
 _ACTIVAR_VERBS = ("activa", "activar", "enciende")
@@ -76,6 +112,55 @@ def _guild_allowed(guild: discord.Guild | None) -> bool:
     return guild.id in settings.allowed_guild_ids
 
 
+class _ElegirFichaView(discord.ui.View):
+    """Menú para elegir entre varios candidatos de ficha por mención."""
+
+    def __init__(self, candidatos: list[str], author_id: int) -> None:
+        super().__init__(timeout=120)
+        self.candidatos = candidatos
+        self.author_id = author_id
+        opciones = [
+            discord.SelectOption(label=nombre[:100], value=nombre[:100])
+            for nombre in candidatos[:3]
+        ]
+        self.selector = discord.ui.Select(
+            placeholder="Elige un Pokémon…", options=opciones, row=0
+        )
+        self.selector.callback = self._on_select
+        self.add_item(self.selector)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar este menú.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Select):
+                child.disabled = True
+
+    async def _on_select(self, interaction: discord.Interaction) -> None:
+        from cogs.ficha import construir_ficha
+
+        pokemon = self.selector.values[0]
+        await interaction.response.defer()
+        embed, view, archivo, error = await construir_ficha(
+            pokemon, self.author_id
+        )
+        if error is not None:
+            await interaction.followup.send(error, ephemeral=True)
+            return
+        await interaction.edit_original_response(
+            content=None, embed=embed, view=view, attachments=[]
+        )
+        if archivo is not None:
+            await interaction.followup.send(file=archivo)
+
+
 class Enlaces(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -105,6 +190,77 @@ class Enlaces(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    async def _handle_ficha_mencion(
+        self, message: discord.Message
+    ) -> bool:
+        """Intenta responder a una petición de ficha por mención.
+
+        Devuelve True si respondió (el mensaje no debe seguir al chatbot ni
+        al modo de enlaces), False si no aplica.
+        """
+        if self.bot.user is None:
+            return False
+        texto = message.content
+        for mention in (
+            f"<@{self.bot.user.id}>",
+            f"<@!{self.bot.user.id}>",
+        ):
+            texto = texto.replace(mention, " ")
+        texto = texto.strip()
+        if not texto:
+            return False
+        nombre = _extraer_peticion_ficha(texto)
+        if nombre is None:
+            return False
+
+        from cogs.ficha import construir_ficha, resolver_pokemon
+
+        candidatos = await asyncio.to_thread(resolver_pokemon, nombre)
+        if not candidatos:
+            # No se reconoce con confianza: dejar pasar al chatbot.
+            return False
+
+        restante = _ficha_cooldown_restante(message.author.id)
+        if restante > 0:
+            await message.reply(
+                f"Espera {restante} s antes de pedir otra ficha.",
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        _marcar_ficha_cooldown(message.author.id)
+
+        if len(candidatos) > 1:
+            view = _ElegirFichaView(candidatos, message.author.id)
+            await message.reply(
+                "¿Cuál de estos Pokémon querías?",
+                view=view,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+
+        pokemon = candidatos[0]
+        async with message.channel.typing():
+            embed, view, archivo, error = await construir_ficha(
+                pokemon, message.author.id
+            )
+        if error is not None:
+            await message.reply(
+                error,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return True
+        await message.reply(
+            embed=embed,
+            view=view,
+            file=archivo,
+            mention_author=False,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return True
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot:
@@ -122,6 +278,9 @@ class Enlaces(commands.Cog):
 
         # --- Enrutado en modo mención -----------------------------------
         if mentioned:
+            # 1) Petición de ficha por mención (antes del chatbot y enlaces).
+            if await self._handle_ficha_mencion(message):
+                return
             ruta = clasificar_mencion(message, self.bot.user)
             logger.info(
                 "Mención (enlaces) usuario=%s canal=%s ruta=%s",

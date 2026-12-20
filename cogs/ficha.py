@@ -449,6 +449,50 @@ def embed_ficha(f: dict, pagina_movs: int = 0) -> discord.Embed:
     return embed
 
 
+def _normalizar_busqueda(texto: str) -> str:
+    """Normaliza un texto para búsqueda aproximada (minúsculas, sin guiones)."""
+    return datos.toid(texto)
+
+
+def resolver_pokemon(texto: str) -> list[str]:
+    """Devuelve hasta 3 nombres canónicos de Pokémon que coincidan con el texto.
+
+    Busca en meta.json y en pokedex.json (nombres de Showdown), aceptando
+    mayúsculas, espacios y guiones distintos. Ordena por confianza.
+    """
+    import difflib
+
+    consulta = _normalizar_busqueda(texto)
+    if not consulta:
+        return []
+    candidatos: dict[str, str] = {}
+    # Nombres del meta (los más usados primero).
+    try:
+        meta_data = meta.cargar_meta() if hasattr(meta, "cargar_meta") else None
+    except Exception:
+        meta_data = None
+    if isinstance(meta_data, dict):
+        for nombre in meta_data.keys():
+            if isinstance(nombre, str) and nombre:
+                candidatos[_normalizar_busqueda(nombre)] = nombre
+    # Nombres del pokedex.
+    for pid, entrada in datos.pokedex.items():
+        if not isinstance(entrada, dict):
+            continue
+        nombre = entrada.get("name")
+        if isinstance(nombre, str) and nombre:
+            candidatos.setdefault(_normalizar_busqueda(nombre), nombre)
+    if not candidatos:
+        return []
+    # Coincidencia exacta primero.
+    if consulta in candidatos:
+        return [candidatos[consulta]]
+    # Búsqueda aproximada.
+    claves = list(candidatos.keys())
+    matches = difflib.get_close_matches(consulta, claves, n=3, cutoff=0.75)
+    return [candidatos[c] for c in matches]
+
+
 def embed_ficha_sin_uso(nombre: str) -> discord.Embed | None:
     """Embed de respaldo cuando el Pokémon está en pokedex pero no en meta.
 
@@ -2166,6 +2210,48 @@ class FichaView(discord.ui.View):
         )
 
 
+async def construir_ficha(
+    pokemon: str, user_id: int
+) -> tuple[discord.Embed | None, discord.ui.View | None, discord.File | None, str | None]:
+    """Construye la ficha de un Pokémon sin depender de un Interaction.
+
+    Devuelve (embed, view, archivo, mensaje_error). Si hay error, embed y
+    view son None y mensaje_error contiene el texto a mostrar.
+    """
+    ficha_datos = await asyncio.to_thread(meta.ficha, pokemon)
+    if ficha_datos is None:
+        embed_respaldo = await asyncio.to_thread(embed_ficha_sin_uso, pokemon)
+        if embed_respaldo is not None:
+            archivo = await asyncio.to_thread(_archivo_stats, pokemon)
+            return embed_respaldo, None, archivo, None
+        diag = meta.diagnostico()
+        if not diag.get("ok"):
+            return (
+                None,
+                None,
+                None,
+                "No hay datos de Smogon cargados (`meta.json` ausente o "
+                "ilegible). Ejecuta la actualización de meta primero.",
+            )
+        return (
+            None,
+            None,
+            None,
+            f"No hay datos de uso para **{pokemon}** en este formato/rating. "
+            "Puede ser un Pokémon poco usado o no legal en esta regulación. "
+            "Prueba con el nombre en inglés de Showdown "
+            "(ej. `Urshifu-Rapid-Strike`).",
+        )
+    encontrados = await equipos.buscar_pokemon_en_equipos(
+        user_id, ficha_datos["nombre"]
+    )
+    embed = embed_ficha(ficha_datos)
+    view = FichaView(
+        ficha_datos, user_id, tiene_set=bool(encontrados)
+    )
+    return embed, view, None, None
+
+
 class Ficha(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -2218,39 +2304,15 @@ class Ficha(commands.Cog):
                 )
                 return
 
-            ficha_datos = meta.ficha(pokemon)
-            if ficha_datos is None:
-                embed_respaldo = embed_ficha_sin_uso(pokemon)
-                if embed_respaldo is not None:
-                    archivo = _archivo_stats(pokemon)
-                    await interaction.followup.send(
-                        embed=embed_respaldo, file=archivo
-                    )
-                    return
-                diag = meta.diagnostico()
-                if not diag.get("ok"):
-                    mensaje = (
-                        "No hay datos de Smogon cargados (`meta.json` ausente "
-                        "o ilegible). Ejecuta la actualización de meta primero."
-                    )
-                else:
-                    mensaje = (
-                        f"No hay datos de uso para **{pokemon}** en este "
-                        "formato/rating. Puede ser un Pokémon poco usado o no "
-                        "legal en esta regulación. Prueba con el nombre en "
-                        "inglés de Showdown (ej. `Urshifu-Rapid-Strike`)."
-                    )
-                await interaction.followup.send(mensaje, ephemeral=True)
+            embed, view, archivo, error = await construir_ficha(
+                pokemon, interaction.user.id
+            )
+            if error is not None:
+                await interaction.followup.send(error, ephemeral=True)
                 return
-
-            encontrados = await equipos.buscar_pokemon_en_equipos(
-                interaction.user.id, ficha_datos["nombre"]
+            await interaction.followup.send(
+                embed=embed, view=view, file=archivo
             )
-            embed = embed_ficha(ficha_datos)
-            view = FichaView(
-                ficha_datos, interaction.user.id, tiene_set=bool(encontrados)
-            )
-            await interaction.followup.send(embed=embed, view=view)
         except Exception as exc:
             logger.exception("Error en /ficha: %s", exc)
             await interaction.followup.send(
