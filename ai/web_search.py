@@ -69,6 +69,32 @@ _SCIENCE_KEYWORDS = (
     "neurociencia", "genética", "genetica", "cuántic", "cuantic",
 )
 
+# Palabras clave que indican tema tecnológico / open source.
+_TECH_KEYWORDS = (
+    "open source", "open-source", "opensource", "código abierto",
+    "codigo abierto", "github", "gitlab", "mit", "apache",
+    "licencia", "licencias", "repositorio", "repo", "framework",
+    "librería", "libreria", "biblioteca", "sdk", "api", "cli",
+    "docker", "kubernetes", "linux", "gnu", "kernel", "rust",
+    "python", "javascript", "typescript", "golang", "java",
+    "c++", "node", "npm", "pypi", "crates.io", "mozilla",
+    "w3c", "ietf", "rfc", "estándar", "estandar", "protocolo",
+    "seguridad", "vulnerabilidad", "cve", "parche", "commit",
+    "pull request", "issue", "release", "versión", "version",
+    "documentación", "documentacion", "docs", "tutorial",
+    "benchmark", "rendimiento", "compilador", "intérprete",
+    "interprete", "sistema operativo", "nube", "cloud",
+    "devops", "ci/cd", "microservicio", "microservicios",
+)
+```
+
+ai/web_search.py
+```python
+<<<<<<< SEARCH
+def _looks_like_science_query(query: str) -> bool:
+    lowered = query.lower()
+    return any(kw in lowered for kw in _SCIENCE_KEYWORDS)
+
 
 def _looks_like_health_query(query: str) -> bool:
     lowered = query.lower()
@@ -177,6 +203,86 @@ _FRESH_KEYWORDS = (
     "accion",
 )
 
+# Frases que piden explícitamente buscar/investigar en internet.
+# Se detectan como subcadena (case-insensitive) en el texto del usuario.
+_SEARCH_PHRASES = (
+    "busca en internet",
+    "buscar en internet",
+    "búscame en internet",
+    "buscame en internet",
+    "busca en la web",
+    "buscar en la web",
+    "busca en google",
+    "buscar en google",
+    "realiza una búsqueda",
+    "realiza una busqueda",
+    "realizar una búsqueda",
+    "realizar una busqueda",
+    "haz una búsqueda",
+    "haz una busqueda",
+    "hacer una búsqueda",
+    "hacer una busqueda",
+    "puedes buscar",
+    "puedes hacer una búsqueda",
+    "puedes hacer una busqueda",
+    "puedes investigar",
+    "investiga en internet",
+    "investigar en internet",
+    "investiga en la web",
+    "investigar en la web",
+    "investiga sobre",
+    "investigar sobre",
+    "búscalo en internet",
+    "búscalo en la web",
+    "buscame",
+    "búscame",
+    "busca información",
+    "busca informacion",
+    "busca datos",
+    "busca sobre",
+    "buscar sobre",
+    "consulta en internet",
+    "consultar en internet",
+    "consulta en la web",
+    "consultar en la web",
+    "checa en internet",
+    "revisa en internet",
+    "averigua en internet",
+    "averiguar en internet",
+    "indaga en internet",
+    "indagar en internet",
+    "encuentra información",
+    "encuentra informacion",
+    "encuentra en internet",
+    "encuentra en la web",
+    "dame información sobre",
+    "dame informacion sobre",
+    "quiero que busques",
+    "necesito que busques",
+    "necesito que investigues",
+    "puedes consultar",
+    "puedes averiguar",
+    "puedes checar",
+    "puedes revisar",
+    "puedes encontrar",
+    "puedes darme información",
+    "puedes darme informacion",
+)
+```
+
+ai/web_search.py
+```python
+<<<<<<< SEARCH
+def needs_web_search(text: str) -> bool:
+    """Heurística: True si el texto parece requerir información actual."""
+    lowered = text.lower()
+    if any(kw in lowered for kw in _FRESH_KEYWORDS):
+        return True
+    # Fechas tipo "diciembre 2026" o "de diciembre de 2026".
+    if _MONTH_YEAR_RE.search(text):
+        return True
+    return False
+
 
 # Meses en español para detectar preguntas con fecha ("diciembre 2026").
 _MONTHS = (
@@ -280,6 +386,7 @@ async def search_results(
     is_news = _looks_like_news_query(query)
     is_health = _looks_like_health_query(query)
     is_science = _looks_like_science_query(query)
+    is_tech = _looks_like_tech_query(query)
     enriched = _enrich_query(query)
 
     # Lanzamos las fuentes relevantes en paralelo.
@@ -289,11 +396,14 @@ async def search_results(
         tasks.append(asyncio.create_task(_search_europepmc(enriched, max_results)))
     if is_science and not is_health:
         tasks.append(asyncio.create_task(_search_arxiv(enriched, max_results)))
+    if is_tech:
+        tasks.append(asyncio.create_task(_search_github(enriched, max_results)))
+        tasks.append(asyncio.create_task(_search_mit(enriched, max_results)))
     if is_news:
         tasks.append(asyncio.create_task(_search_ddg_news(enriched, max_results)))
     # La web general siempre como respaldo (o fuente principal si no hay tema).
     tasks.append(asyncio.create_task(_search_ddg_web(enriched, max_results)))
-    if not is_health and not is_science and not is_news:
+    if not is_health and not is_science and not is_news and not is_tech:
         tasks.append(asyncio.create_task(_search_wikipedia(enriched, max_results)))
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -311,11 +421,24 @@ async def search_results(
             seen_urls.add(key)
             merged.append(src)
 
-    # Prioriza fuentes académicas si el tema es salud/ciencia.
-    if is_health or is_science:
+    # Prioriza fuentes académicas/técnicas si el tema lo es.
+    if is_health or is_science or is_tech:
         merged.sort(key=_source_priority, reverse=True)
 
     return [s.to_dict() for s in merged[: max_results * 2]]
+```
+
+ai/web_search.py
+```python
+<<<<<<< SEARCH
+def _source_priority(src: _Source) -> int:
+    """Puntúa fuentes: papers > wikipedia > web genérica."""
+    name = (src.source or "").lower()
+    if "pubmed" in name or "europe pmc" in name or "arxiv" in name:
+        return 3
+    if "wikipedia" in name:
+        return 2
+    return 1
 
 
 def _source_priority(src: _Source) -> int:
@@ -543,7 +666,96 @@ async def _search_arxiv(query: str, max_results: int) -> list[_Source]:
     return sources
 
 
+async def _search_github(query: str, max_results: int) -> list[_Source]:
+    """Busca repositorios en GitHub (API pública, sin clave)."""
+    timeout = aiohttp.ClientTimeout(total=_TIMEOUT_S)
+    headers = {
+        "User-Agent": _API_USER_AGENT,
+        "Accept": "application/vnd.github+json",
+    }
+    params = {
+        "q": query,
+        "sort": "stars",
+        "order": "desc",
+        "per_page": str(max_results),
+    }
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                "https://api.github.com/search/repositories",
+                params=params,
+                headers=headers,
+            ) as resp:
+                if resp.status != 200:
+                    return []
+                data = await resp.json()
+    except Exception:
+        logger.exception("GitHub falló para %r", query)
+        return []
+
+    sources: list[_Source] = []
+    for item in data.get("items", []):
+        full_name = item.get("full_name") or ""
+        if not full_name:
+            continue
+        desc = (item.get("description") or "").strip()
+        stars = item.get("stargazers_count") or 0
+        lang = item.get("language") or ""
+        license_info = item.get("license") or {}
+        license_name = license_info.get("spdx_id") or license_info.get("name") or ""
+        body_parts = []
+        if desc:
+            body_parts.append(desc)
+        meta = []
+        if lang:
+            meta.append(lang)
+        if license_name and license_name != "NOASSERTION":
+            meta.append(license_name)
+        if stars:
+            meta.append(f"★ {stars}")
+        if meta:
+            body_parts.append(" · ".join(meta))
+        sources.append(
+            _Source(
+                title=full_name,
+                body=" · ".join(body_parts),
+                href=item.get("html_url") or "",
+                source="GitHub",
+                date=(item.get("updated_at") or "")[:10],
+            )
+        )
+    return sources
+
+
+async def _search_mit(query: str, max_results: int) -> list[_Source]:
+    """Busca en el sitio del MIT (ocw.mit.edu y mit.edu) vía DDG site:."""
+    try:
+        raw = await asyncio.wait_for(
+            asyncio.to_thread(
+                _search_sync, f"site:mit.edu {query}", max_results
+            ),
+            timeout=_TIMEOUT_S,
+        )
+    except Exception:
+        logger.exception("Búsqueda MIT falló para %r", query)
+        return []
+    sources: list[_Source] = []
+    for item in raw:
+        src = _ddg_to_source(item)
+        if not src.href:
+            continue
+        src.source = "MIT"
+        sources.append(src)
+    return sources
+
+
 async def _search_wikipedia(query: str, max_results: int) -> list[_Source]:
+```
+
+ai/web_search.py
+```python
+<<<<<<< SEARCH
+async def fetch_page_text(url: str) -> str:
     """Busca artículos en Wikipedia en español y devuelve sus resúmenes."""
     timeout = aiohttp.ClientTimeout(total=_TIMEOUT_S)
     headers = {"User-Agent": _API_USER_AGENT}

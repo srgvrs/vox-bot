@@ -20,10 +20,17 @@ from ai.client import (
 )
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.web_search import (
+    fetch_url_context,
     needs_web_search,
     search_context,
     search_results,
 )
+```
+
+cogs/chat.py
+```python
+<<<<<<< SEARCH
+def _has_video_url(text: str) -> bool:
 from config import settings
 from media.downloader import _host_allowed
 from utils.chat_store import store
@@ -449,10 +456,14 @@ class Chat(commands.Cog):
 
         memory = _get_memory(message.channel.id, message.author.id)
         web_context = ""
+        # Si el mensaje contiene URLs, leer su contenido para dárselo al modelo.
+        url_context = await _fetch_urls_context(text)
+        if url_context:
+            web_context = url_context
         search_query = _extract_search_query(text)
         if search_query is None and needs_web_search(text):
             search_query = text
-        if search_query:
+        if search_query and not web_context:
             try:
                 web_context = await search_context(search_query)
             except Exception:
@@ -468,6 +479,31 @@ class Chat(commands.Cog):
                     search_query,
                 )
         chart_prompt = settings.chat_charts_enabled and needs_chart(text)
+```
+
+cogs/chat.py
+```python
+<<<<<<< SEARCH
+        memory = _get_memory(interaction.channel_id, interaction.user.id)
+        web_context = ""
+        if buscar or needs_web_search(texto):
+            try:
+                web_context = await search_context(texto)
+            except Exception:
+                logger.exception(
+                    "Búsqueda web falló (/preguntar) usuario=%s consulta=%r",
+                    interaction.user.id,
+                    texto,
+                )
+            if not web_context:
+                logger.info(
+                    "Búsqueda web sin resultados (/preguntar) usuario=%s consulta=%r",
+                    interaction.user.id,
+                    texto,
+                )
+        chart_prompt = settings.chat_charts_enabled and (
+            grafica or needs_chart(texto)
+        )
         messages = _build_messages(memory, text, web_context, chart_prompt)
         try:
             async with message.channel.typing():
