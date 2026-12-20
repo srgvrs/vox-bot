@@ -483,6 +483,146 @@ def _nombre_pokemon(set_: dict[str, Any]) -> str:
     return str(set_.get("pokemon") or set_.get("species") or "?")
 
 
+def _nombre_oficial_pokemon(nombre: str) -> str:
+    """Devuelve el nombre oficial de Showdown del Pokémon (fallback al id)."""
+    entrada = datos.datos_pokemon(nombre)
+    if isinstance(entrada, dict):
+        oficial = entrada.get("name")
+        if isinstance(oficial, str) and oficial:
+            return oficial
+    return nombre
+
+
+def _nombre_oficial_movimiento(nombre: str) -> str:
+    """Devuelve el nombre oficial de Showdown del movimiento (fallback al id)."""
+    entrada = datos.moves.get(datos.toid(nombre))
+    if isinstance(entrada, dict):
+        oficial = entrada.get("name")
+        if isinstance(oficial, str) and oficial:
+            return oficial
+    return nombre
+
+
+def _sp_a_ev(sp: int) -> int:
+    """Convierte SP de Champions a EVs equivalentes.
+
+    Regla: n SP = 8n - 4 EVs (0 SP = 0 EVs). Se usa para exportar en
+    formato Showdown, que solo entiende EVs.
+    """
+    if sp <= 0:
+        return 0
+    return 8 * sp - 4
+
+
+def _linea_evs(set_: dict[str, Any]) -> str | None:
+    """Construye la línea 'EVs: ...' en formato Showdown.
+
+    En modo champions convierte SP a EVs con `_sp_a_ev`. Solo incluye
+    stats con valor > 0. Devuelve None si no hay inversión.
+    """
+    evs = set_.get("evs")
+    if not isinstance(evs, dict) or not evs:
+        return None
+    es_champions = set_.get("mode", "champions") == "champions"
+    etiquetas = {
+        "hp": "HP",
+        "atk": "Atk",
+        "def": "Def",
+        "spa": "SpA",
+        "spd": "SpD",
+        "spe": "Spe",
+    }
+    partes: list[str] = []
+    for stat in ("hp", "atk", "def", "spa", "spd", "spe"):
+        valor = evs.get(stat)
+        if not isinstance(valor, (int, float)) or valor <= 0:
+            continue
+        ev = _sp_a_ev(int(valor)) if es_champions else int(valor)
+        if ev <= 0:
+            continue
+        partes.append(f"{ev} {etiquetas[stat]}")
+    if not partes:
+        return None
+    return "EVs: " + " / ".join(partes)
+
+
+def _linea_ivs(set_: dict[str, Any]) -> str | None:
+    """Construye la línea 'IVs: ...' solo si hay IVs distintos de 31."""
+    ivs = set_.get("ivs")
+    if not isinstance(ivs, dict) or not ivs:
+        return None
+    etiquetas = {
+        "hp": "HP",
+        "atk": "Atk",
+        "def": "Def",
+        "spa": "SpA",
+        "spd": "SpD",
+        "spe": "Spe",
+    }
+    partes: list[str] = []
+    for stat in ("hp", "atk", "def", "spa", "spd", "spe"):
+        valor = ivs.get(stat)
+        if not isinstance(valor, (int, float)):
+            continue
+        if int(valor) == 31:
+            continue
+        partes.append(f"{int(valor)} {etiquetas[stat]}")
+    if not partes:
+        return None
+    return "IVs: " + " / ".join(partes)
+
+
+def exportar_set_pokepaste(set_: dict[str, Any]) -> str:
+    """Exporta un único set en formato paste de Showdown.
+
+    Sigue la sintaxis de pokepast.es: nombre @ item, Ability, Level,
+    EVs, IVs, naturaleza y movimientos. Usa nombres oficiales con
+    fallback al id.
+    """
+    lineas: list[str] = []
+    nombre = _nombre_oficial_pokemon(_nombre_pokemon(set_))
+    item = set_.get("item")
+    if isinstance(item, str) and item:
+        lineas.append(f"{nombre} @ {datos.nombre_item(item)}")
+    else:
+        lineas.append(nombre)
+    habilidad = set_.get("ability")
+    if isinstance(habilidad, str) and habilidad:
+        lineas.append(f"Ability: {datos.nombre_habilidad(habilidad)}")
+    es_champions = set_.get("mode", "champions") == "champions"
+    nivel = 50 if es_champions else int(set_.get("level") or 100)
+    if nivel != 100:
+        lineas.append(f"Level: {nivel}")
+    evs = _linea_evs(set_)
+    if evs:
+        lineas.append(evs)
+    ivs = _linea_ivs(set_)
+    if ivs:
+        lineas.append(ivs)
+    naturaleza = set_.get("nature")
+    if isinstance(naturaleza, str) and naturaleza:
+        lineas.append(f"{naturaleza} Nature")
+    movs = set_.get("moves")
+    if isinstance(movs, list):
+        for mov in movs:
+            if isinstance(mov, str) and mov:
+                lineas.append(f"- {_nombre_oficial_movimiento(mov)}")
+    return "\n".join(lineas)
+
+
+def exportar_pokepaste(equipo: Equipo) -> str:
+    """Exporta un equipo completo en formato paste de Showdown.
+
+    Un bloque por Pokémon separados por una línea en blanco.
+    """
+    bloques: list[str] = []
+    for set_ in equipo.sets:
+        if not isinstance(set_, dict):
+            continue
+        bloques.append(exportar_set_pokepaste(set_))
+    return "\n\n".join(bloques)
+
+
 def _linea_stats(set_: dict[str, Any]) -> str | None:
     """Construye la línea de EVs/IVs/naturaleza en formato Showdown."""
     partes: list[str] = []

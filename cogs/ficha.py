@@ -1,10 +1,13 @@
 """Cog con el comando /ficha para consultar estadísticas de Smogon."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 
 import discord
+import requests
 from discord import app_commands
 from discord.ext import commands
 
@@ -15,6 +18,194 @@ import graficas
 import meta
 
 logger = logging.getLogger(__name__)
+
+_POKEPAST_URL = "https://pokepast.es/create"
+_POKEPAST_TIMEOUT = 15
+_POKEPAST_USER_AGENT = "PokemonDiscordBot/1.0 (+https://pokepast.es)"
+_POKEPAST_COOLDOWN_SECONDS = 30
+_pokepast_cooldowns: dict[int, float] = {}
+
+
+def _pokepast_cooldown_restante(user_id: int) -> int:
+    """Devuelve los segundos restantes de cooldown para publicar en pokepast.es."""
+    ahora = time.monotonic()
+    ultimo = _pokepast_cooldowns.get(user_id)
+    if ultimo is None:
+        return 0
+    restante = _POKEPAST_COOLDOWN_SECONDS - (ahora - ultimo)
+    return int(restante) if restante > 0 else 0
+
+
+def _marcar_pokepast_cooldown(user_id: int) -> None:
+    """Registra el uso de publicación en pokepast.es para el usuario."""
+    _pokepast_cooldowns[user_id] = time.monotonic()
+
+
+def _publicar_pokepast_sync(texto: str, titulo: str) -> str:
+    """Publica un paste en pokepast.es (bloqueante).
+
+    Hace POST a /create sin seguir redirecciones y devuelve la URL de la
+    cabecera Location (redirección 303). Lanza excepción si falla.
+    """
+    resp = requests.post(
+        _POKEPAST_URL,
+        data={
+            "paste": texto,
+            "title": titulo,
+            "author": "",
+            "notes": "",
+        },
+        headers={"User-Agent": _POKEPAST_USER_AGENT},
+        timeout=_POKEPAST_TIMEOUT,
+        allow_redirects=False,
+    )
+    if resp.status_code not in (301, 302, 303, 307, 308):
+        raise RuntimeError(
+            f"Respuesta inesperada de pokepast.es: HTTP {resp.status_code}"
+        )
+    location = resp.headers.get("Location")
+    if not location:
+        raise RuntimeError("pokepast.es no devolvió la URL del paste.")
+    if location.startswith("/"):
+        location = "https://pokepast.es" + location
+    return location
+
+
+async def publicar_pokepast(texto: str, titulo: str) -> str:
+    """Publica un paste en pokepast.es en un hilo aparte."""
+    return await asyncio.to_thread(_publicar_pokepast_sync, texto, titulo)
+
+
+class ExportView(discord.ui.View):
+    """Vista con el texto exportado y botones para publicar o cerrar."""
+
+    def __init__(
+        self,
+        texto: str,
+        titulo: str,
+        author_id: int,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.texto = texto
+        self.titulo = titulo
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar estos botones.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(
+        label="Publicar en pokepast.es",
+        style=discord.ButtonStyle.primary,
+        row=0,
+    )
+    async def btn_publicar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        restante = _pokepast_cooldown_restante(self.author_id)
+        if restante > 0:
+            await interaction.response.send_message(
+                f"Espera {restante} s antes de volver a publicar.",
+                ephemeral=True,
+            )
+            return
+        confirm = discord.ui.View(timeout=60)
+        btn_si = discord.ui.Button(
+            label="Sí, publicar", style=discord.ButtonStyle.danger
+        )
+        btn_no = discord.ui.Button(
+            label="Cancelar", style=discord.ButtonStyle.secondary
+        )
+        confirm.add_item(btn_si)
+        confirm.add_item(btn_no)
+
+        async def _on_si(inter: discord.Interaction) -> None:
+            if inter.user.id != self.author_id:
+                await inter.response.send_message(
+                    "Solo quien invocó el comando puede usar este botón.",
+                    ephemeral=True,
+                )
+                return
+            _marcar_pokepast_cooldown(self.author_id)
+            await inter.response.defer(ephemeral=True)
+            try:
+                url = await publicar_pokepast(self.texto, self.titulo)
+            except Exception:
+                logger.exception("Error publicando en pokepast.es")
+                await inter.followup.send(
+                    "No se pudo publicar en pokepast.es. El texto sigue "
+                    "disponible arriba para copiar.",
+                    ephemeral=True,
+                )
+                return
+            await inter.followup.send(
+                f"Paste publicado: {url}", ephemeral=True
+            )
+
+        async def _on_no(inter: discord.Interaction) -> None:
+            if inter.user.id != self.author_id:
+                await inter.response.send_message(
+                    "Solo quien invocó el comando puede usar este botón.",
+                    ephemeral=True,
+                )
+                return
+            await inter.response.edit_message(
+                content="Publicación cancelada.", view=None
+            )
+
+        btn_si.callback = _on_si
+        btn_no.callback = _on_no
+        await interaction.response.send_message(
+            "⚠️ Cualquiera con el enlace podrá ver el paste. ¿Publicar?",
+            view=confirm,
+            ephemeral=True,
+        )
+
+    @discord.ui.button(
+        label="Cerrar", style=discord.ButtonStyle.secondary, row=0
+    )
+    async def btn_cerrar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await interaction.response.edit_message(
+            content="Exportación cerrada.", view=None
+        )
+
+
+async def enviar_export(
+    interaction: discord.Interaction,
+    texto: str,
+    titulo: str,
+    author_id: int,
+) -> None:
+    """Envía el texto exportado como mensaje ephemeral (o archivo si es largo)."""
+    view = ExportView(texto, titulo, author_id)
+    bloque = f"```\n{texto}\n```"
+    if len(bloque) <= 2000:
+        await interaction.response.send_message(
+            bloque, view=view, ephemeral=True
+        )
+        return
+    archivo = discord.File(
+        fp=__import__("io").BytesIO(texto.encode("utf-8")),
+        filename="equipo.txt",
+    )
+    await interaction.response.send_message(
+        "El paste es demasiado largo para un mensaje; se envía como archivo.",
+        file=archivo,
+        view=view,
+        ephemeral=True,
+    )
 
 
 def _nombre_oficial(diccionario: dict, nombre: str) -> str:
@@ -1278,6 +1469,18 @@ class MiSetView(discord.ui.View):
         for child in self.children:
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
+
+    @discord.ui.button(
+        label="📤 Exportar Pokepaste",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    async def btn_exportar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        texto = equipos.exportar_set_pokepaste(self.set_)
+        titulo = str(self.set_.get("pokemon") or "Pokémon")
+        await enviar_export(interaction, texto, titulo, self.author_id)
 
     @discord.ui.button(
         label="🧮 Volver a la calculadora",

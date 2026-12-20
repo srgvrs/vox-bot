@@ -19,6 +19,44 @@ import equipos
 
 logger = logging.getLogger(__name__)
 
+
+class EquipoVerView(discord.ui.View):
+    """Vista del embed de /equipo ver con botón para exportar el equipo."""
+
+    def __init__(self, equipo: equipos.Equipo, author_id: int) -> None:
+        super().__init__(timeout=180)
+        self.equipo = equipo
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar este botón.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(
+        label="📤 Exportar Pokepaste",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    async def btn_exportar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        from cogs.ficha import enviar_export
+
+        texto = equipos.exportar_pokepaste(self.equipo)
+        await enviar_export(
+            interaction, texto, self.equipo.nombre, self.author_id
+        )
+
 _MAX_POKEMON = 6
 _MAX_SUGERENCIAS = 25
 _PASTE_COOLDOWN_SECONDS = 30
@@ -302,8 +340,9 @@ class Equipo(commands.Cog):
                 inline=False,
             )
             embed.set_thumbnail(url=datos.sprite_url(pid))
+        view = EquipoVerView(actual, interaction.user.id)
         await interaction.response.send_message(
-            embed=embed, ephemeral=not publico
+            embed=embed, view=view, ephemeral=not publico
         )
 
     @grupo.command(name="exportar", description="Exporta un equipo en formato Showdown.")
