@@ -374,6 +374,31 @@ def _normalize_results(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
+async def buscar_web(q: str, n: int = 4) -> str:
+    """Busca en la web y devuelve un texto plano con título, snippet y URL.
+
+    - Usa `ddgs` (síncrono) vía `asyncio.to_thread` a través de `search_results`.
+    - Cada snippet se recorta a 500 caracteres.
+    - Devuelve "" si no hay resultados o si la búsqueda falla.
+    """
+    try:
+        items = await search_results(q, max_results=n)
+    except Exception:
+        logger.exception("buscar_web falló para %r", q)
+        return ""
+    if not items:
+        return ""
+    lines: list[str] = []
+    for i, it in enumerate(items[:n], start=1):
+        title = (it.get("title") or "(sin título)").strip()
+        snippet = (it.get("body") or "").strip()
+        if len(snippet) > 500:
+            snippet = snippet[:500].rstrip() + "…"
+        href = (it.get("href") or "").strip()
+        lines.append(f"[{i}] {title}\n{snippet}\n{href}".strip())
+    return "\n\n".join(lines)
+
+
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 
