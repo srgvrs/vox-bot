@@ -1247,7 +1247,8 @@ class AgregarConfirmView(discord.ui.View):
     async def btn_editar(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        from cogs.ficha import EditorSetView, FichaView
+        import meta
+        from cogs.ficha import CalcView, EditorSetView, FichaView
 
         if not self.equipo.sets:
             await interaction.response.send_message(
