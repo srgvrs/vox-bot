@@ -217,8 +217,16 @@ class Equipo(commands.Cog):
         )
 
     @grupo.command(name="ver", description="Muestra un equipo con sus sprites.")
-    @app_commands.describe(equipo="Nombre del equipo.")
-    async def ver(self, interaction: discord.Interaction, equipo: str) -> None:
+    @app_commands.describe(
+        equipo="Nombre del equipo.",
+        publico="Si es True, la respuesta será visible para todos.",
+    )
+    async def ver(
+        self,
+        interaction: discord.Interaction,
+        equipo: str,
+        publico: bool = False,
+    ) -> None:
         """Muestra el equipo en un embed con sprites."""
         equipo = equipo.strip()
         actual = await equipos.obtener(interaction.user.id, equipo)
@@ -264,7 +272,9 @@ class Equipo(commands.Cog):
                 inline=False,
             )
             embed.set_thumbnail(url=datos.sprite_url(pid))
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.response.send_message(
+            embed=embed, ephemeral=not publico
+        )
 
     @grupo.command(name="exportar", description="Exporta un equipo en formato Showdown.")
     @app_commands.describe(equipo="Nombre del equipo.")
@@ -304,6 +314,99 @@ class Equipo(commands.Cog):
             return
         await interaction.response.send_message(
             f"Equipo **{equipo}** borrado.", ephemeral=True
+        )
+
+    @grupo.command(name="compartir", description="Genera un código para compartir un equipo.")
+    @app_commands.describe(equipo="Nombre del equipo a compartir.")
+    async def compartir(
+        self, interaction: discord.Interaction, equipo: str
+    ) -> None:
+        """Genera un código compartido para el equipo."""
+        equipo = equipo.strip()
+        try:
+            codigo = await equipos.compartir(interaction.user.id, equipo)
+        except equipos.EquipoNoEncontrado as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error compartiendo equipo")
+            await interaction.response.send_message(
+                "No se pudo compartir el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"Código para **{equipo}**: `{codigo}`\n"
+            f"Otros usuarios pueden importarlo con `/equipo importar codigo:{codigo}`.",
+            ephemeral=True,
+        )
+
+    @grupo.command(name="revocar", description="Revoca un código compartido.")
+    @app_commands.describe(codigo="Código a revocar.")
+    async def revocar(
+        self, interaction: discord.Interaction, codigo: str
+    ) -> None:
+        """Revoca un código compartido del usuario."""
+        codigo = codigo.strip().upper()
+        borrado = await equipos.revocar(interaction.user.id, codigo)
+        if not borrado:
+            await interaction.response.send_message(
+                f"No tienes un código compartido `{codigo}`.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"Código `{codigo}` revocado.", ephemeral=True
+        )
+
+    @grupo.command(name="importar", description="Importa un equipo compartido.")
+    @app_commands.describe(codigo="Código del equipo a importar.")
+    async def importar(
+        self, interaction: discord.Interaction, codigo: str
+    ) -> None:
+        """Copia un equipo compartido a la cuenta del usuario."""
+        codigo = codigo.strip().upper()
+        compartido = await equipos.obtener_compartido(codigo)
+        if compartido is None:
+            await interaction.response.send_message(
+                f"El código `{codigo}` no existe o fue revocado.", ephemeral=True
+            )
+            return
+        try:
+            equipos.validar_sets(compartido.sets)
+        except equipos.ValidacionError as exc:
+            await interaction.response.send_message(
+                f"El equipo compartido no es válido: {exc}", ephemeral=True
+            )
+            return
+        nombre = compartido.nombre
+        existente = await equipos.obtener(interaction.user.id, nombre)
+        if existente is not None:
+            sufijo = 2
+            while True:
+                candidato = f"{nombre} ({sufijo})"
+                if await equipos.obtener(interaction.user.id, candidato) is None:
+                    nombre = candidato
+                    break
+                sufijo += 1
+        try:
+            await equipos.guardar(interaction.user.id, nombre, compartido.sets)
+        except equipos.LimiteEquiposError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except equipos.ValidacionError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error importando equipo")
+            await interaction.response.send_message(
+                "No se pudo importar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"Equipo importado como **{nombre}** "
+            f"({len(compartido.sets)}/{_MAX_POKEMON} Pokémon).",
+            ephemeral=True,
         )
 
 

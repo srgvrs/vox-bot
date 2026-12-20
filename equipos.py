@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 _DB_PATH = Path(__file__).resolve().parent / "equipos.db"
 _MAX_EQUIPOS = 10
+_MAX_POKEMON = 6
+_MAX_MOVIMIENTOS = 4
+_CODIGO_LEN = 6
+_CODIGO_ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS equipos (
@@ -32,6 +37,13 @@ CREATE TABLE IF NOT EXISTS equipos (
     UNIQUE(user_id, nombre)
 );
 CREATE INDEX IF NOT EXISTS idx_equipos_user ON equipos(user_id);
+CREATE TABLE IF NOT EXISTS compartidos (
+    codigo TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    nombre TEXT NOT NULL,
+    sets TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_compartidos_user ON compartidos(user_id);
 """
 
 
@@ -45,6 +57,14 @@ class LimiteEquiposError(EquipoError):
 
 class EquipoNoEncontrado(EquipoError):
     """El equipo solicitado no existe para ese usuario."""
+
+
+class ValidacionError(EquipoError):
+    """Los sets del equipo no cumplen las reglas."""
+
+
+class CodigoNoEncontrado(EquipoError):
+    """El código compartido no existe o no pertenece al usuario."""
 
 
 @dataclass
@@ -81,8 +101,54 @@ def _fila_a_equipo(fila: sqlite3.Row) -> Equipo:
     )
 
 
+def validar_sets(sets: list[dict[str, Any]]) -> None:
+    """Valida los sets de un equipo antes de guardarlos.
+
+    Comprueba: máximo 6 Pokémon, máximo 4 movimientos por set, y que
+    cada Pokémon y movimiento existan en `datos.pokedex` / `datos.moves`.
+    Lanza `ValidacionError` si algo falla.
+    """
+    if not isinstance(sets, list):
+        raise ValidacionError("Los sets deben ser una lista.")
+    if len(sets) > _MAX_POKEMON:
+        raise ValidacionError(
+            f"Un equipo no puede tener más de {_MAX_POKEMON} Pokémon."
+        )
+    for idx, set_ in enumerate(sets, start=1):
+        if not isinstance(set_, dict):
+            raise ValidacionError(f"El set #{idx} no es válido.")
+        nombre_pk = set_.get("pokemon") or set_.get("species")
+        if not isinstance(nombre_pk, str) or not nombre_pk.strip():
+            raise ValidacionError(f"El set #{idx} no tiene Pokémon.")
+        if datos.pokedex and datos.toid(nombre_pk) not in datos.pokedex:
+            raise ValidacionError(
+                f"El Pokémon '{nombre_pk}' del set #{idx} no existe."
+            )
+        movs = set_.get("moves")
+        if movs is None:
+            continue
+        if not isinstance(movs, list):
+            raise ValidacionError(
+                f"Los movimientos del set #{idx} deben ser una lista."
+            )
+        if len(movs) > _MAX_MOVIMIENTOS:
+            raise ValidacionError(
+                f"El set #{idx} tiene más de {_MAX_MOVIMIENTOS} movimientos."
+            )
+        for mov in movs:
+            if not isinstance(mov, str) or not mov.strip():
+                raise ValidacionError(
+                    f"Movimiento inválido en el set #{idx}."
+                )
+            if datos.moves and datos.toid(mov) not in datos.moves:
+                raise ValidacionError(
+                    f"El movimiento '{mov}' del set #{idx} no existe."
+                )
+
+
 def _guardar_sync(user_id: int, nombre: str, sets: list[dict[str, Any]]) -> Equipo:
     """Inserta o actualiza un equipo (bloqueante)."""
+    validar_sets(sets)
     conn = _conectar()
     try:
         existente = conn.execute(
@@ -205,6 +271,94 @@ async def borrar(user_id: int, nombre: str) -> bool:
 async def set_default(user_id: int, nombre: str) -> None:
     """Marca un equipo como predeterminado del usuario."""
     await asyncio.to_thread(_set_default_sync, user_id, nombre)
+
+
+def _generar_codigo() -> str:
+    """Genera un código aleatorio de 6 caracteres."""
+    return "".join(secrets.choice(_CODIGO_ALFABETO) for _ in range(_CODIGO_LEN))
+
+
+def _compartir_sync(user_id: int, nombre: str) -> str:
+    """Crea un código compartido para un equipo (bloqueante)."""
+    conn = _conectar()
+    try:
+        fila = conn.execute(
+            "SELECT sets FROM equipos WHERE user_id = ? AND nombre = ?",
+            (user_id, nombre),
+        ).fetchone()
+        if fila is None:
+            raise EquipoNoEncontrado(f"No existe el equipo '{nombre}'.")
+        sets_json = str(fila["sets"])
+        for _ in range(10):
+            codigo = _generar_codigo()
+            try:
+                conn.execute(
+                    "INSERT INTO compartidos (codigo, user_id, nombre, sets) "
+                    "VALUES (?, ?, ?, ?)",
+                    (codigo, user_id, nombre, sets_json),
+                )
+                conn.commit()
+                return codigo
+            except sqlite3.IntegrityError:
+                continue
+        raise EquipoError("No se pudo generar un código único.")
+    finally:
+        conn.close()
+
+
+def _revocar_sync(user_id: int, codigo: str) -> bool:
+    """Revoca un código compartido del usuario (bloqueante)."""
+    conn = _conectar()
+    try:
+        cur = conn.execute(
+            "DELETE FROM compartidos WHERE user_id = ? AND codigo = ?",
+            (user_id, codigo),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def _obtener_compartido_sync(codigo: str) -> Equipo | None:
+    """Obtiene un equipo compartido por código (bloqueante)."""
+    conn = _conectar()
+    try:
+        fila = conn.execute(
+            "SELECT user_id, nombre, sets FROM compartidos WHERE codigo = ?",
+            (codigo,),
+        ).fetchone()
+        if fila is None:
+            return None
+        try:
+            sets = json.loads(fila["sets"])
+        except (TypeError, ValueError):
+            sets = []
+        if not isinstance(sets, list):
+            sets = []
+        return Equipo(
+            user_id=int(fila["user_id"]),
+            nombre=str(fila["nombre"]),
+            sets=sets,
+            es_default=False,
+        )
+    finally:
+        conn.close()
+
+
+async def compartir(user_id: int, nombre: str) -> str:
+    """Genera un código compartido para un equipo del usuario."""
+    return await asyncio.to_thread(_compartir_sync, user_id, nombre)
+
+
+async def revocar(user_id: int, codigo: str) -> bool:
+    """Revoca un código compartido del usuario. Devuelve True si existía."""
+    return await asyncio.to_thread(_revocar_sync, user_id, codigo)
+
+
+async def obtener_compartido(codigo: str) -> Equipo | None:
+    """Devuelve el equipo asociado a un código compartido, o None."""
+    return await asyncio.to_thread(_obtener_compartido_sync, codigo)
 
 
 def _nombre_pokemon(set_: dict[str, Any]) -> str:
