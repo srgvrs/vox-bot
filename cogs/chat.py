@@ -38,6 +38,25 @@ _CHAT_FAILED_MESSAGE = (
 _MAX_MESSAGE_CHARS = 1900  # margen bajo el límite de 2000 de Discord
 _MAX_WEB_CONTEXT_CHARS = 6000  # tope del contexto web inyectado al prompt
 
+# Router de proveedores: Groq por defecto, DeepSeek para preguntas complejas.
+_COMPLEX_KEYWORDS = (
+    "analiza",
+    "compara",
+    "explica a fondo",
+    "código",
+    "codigo",
+    "paso a paso",
+    "razona",
+    "demuestra",
+)
+_COMPLEX_MIN_CHARS = 300
+_DEEPSEEK_TRIGGERS = (
+    "utiliza deepseek",
+    "usa deepseek",
+    "con deepseek",
+    "deepseek",
+)
+
 # --- Estado en memoria -----------------------------------------------------
 
 _last_ask: dict[int, float] = {}
@@ -111,6 +130,24 @@ def _cost_footer(result: Any) -> str:
     if result.cost_usd is None:
         return ""
     return f"\n-# ~${result.cost_usd:.6f} · {result.model}"
+
+
+def _choose_provider(text: str) -> str:
+    """Elige el proveedor según la complejidad de la pregunta.
+
+    - Si el usuario pide explícitamente DeepSeek, se usa DeepSeek.
+    - Si el texto es largo o contiene palabras clave de razonamiento,
+      se usa DeepSeek.
+    - En cualquier otro caso, Groq (rápido y barato).
+    """
+    low = text.lower()
+    if any(t in low for t in _DEEPSEEK_TRIGGERS):
+        return "deepseek"
+    if len(text) > _COMPLEX_MIN_CHARS:
+        return "deepseek"
+    if any(k in low for k in _COMPLEX_KEYWORDS):
+        return "deepseek"
+    return "groq"
 
 
 def _looks_like_no_answer(text: str | None) -> bool:
@@ -271,10 +308,16 @@ class Chat(commands.Cog):
                     text,
                 )
         chart_prompt = settings.chat_charts_enabled and needs_chart(text)
+        provider = _choose_provider(text)
+        logger.info(
+            "Router (mención) usuario=%s proveedor=%s",
+            message.author.id,
+            provider,
+        )
         messages = _build_messages(text, web_context, chart_prompt)
         try:
             async with message.channel.typing():
-                result = await self._ask(messages)
+                result = await self._ask(messages, provider)
                 # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
                 if not web_context and _looks_like_no_answer(result.text):
                     logger.info(
@@ -292,7 +335,7 @@ class Chat(commands.Cog):
                         messages = _build_messages(
                             text, web_context, chart_prompt
                         )
-                        result = await self._ask(messages)
+                        result = await self._ask(messages, provider)
                     else:
                         # Sin resultados: mostrar fallback con lo que haya.
                         items = await search_results(text)
@@ -452,9 +495,15 @@ class Chat(commands.Cog):
         chart_prompt = settings.chat_charts_enabled and (
             grafica or needs_chart(texto)
         )
+        provider = _choose_provider(texto)
+        logger.info(
+            "Router (/preguntar) usuario=%s proveedor=%s",
+            interaction.user.id,
+            provider,
+        )
         messages = _build_messages(texto, web_context, chart_prompt)
         try:
-            result = await self._ask(messages)
+            result = await self._ask(messages, provider)
             # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
             if not web_context and _looks_like_no_answer(result.text):
                 logger.info(
@@ -472,7 +521,7 @@ class Chat(commands.Cog):
                     messages = _build_messages(
                         texto, web_context, chart_prompt
                     )
-                    result = await self._ask(messages)
+                    result = await self._ask(messages, provider)
                 else:
                     items = await search_results(texto)
                     if items:
@@ -532,11 +581,15 @@ class Chat(commands.Cog):
             ),
         )
 
-    async def _ask(self, messages: list[dict[str, str]]) -> Any:
+    async def _ask(
+        self,
+        messages: list[dict[str, str]],
+        preferred_provider: str | None = None,
+    ) -> Any:
         if self.session is None or self.chain is None:
             raise AIError("Sesión no inicializada")
         return await asyncio.wait_for(
-            self.chain.ask(messages, self.session),
+            self.chain.ask(messages, self.session, preferred_provider),
             timeout=settings.ai_timeout_seconds * 2 + 5,
         )
 

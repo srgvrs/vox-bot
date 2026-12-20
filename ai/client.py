@@ -155,6 +155,15 @@ class AIChain:
         entry.disabled = True
         logger.warning("IA: %s desactivado hasta reiniciar (%s)", entry.label, reason)
 
+    def _order_entries(self, preferred_provider: str | None) -> list[AIEntry]:
+        """Reordena las entradas para intentar primero el proveedor preferido."""
+        if not preferred_provider:
+            return list(self.entries)
+        preferred = preferred_provider.strip().lower()
+        first = [e for e in self.entries if e.provider == preferred]
+        rest = [e for e in self.entries if e.provider != preferred]
+        return first + rest
+
     def status(self) -> dict[str, Any]:
         """Resumen para /chat estado."""
         now = time.monotonic()
@@ -178,12 +187,18 @@ class AIChain:
         self,
         messages: list[dict[str, str]],
         session: aiohttp.ClientSession,
+        preferred_provider: str | None = None,
     ) -> AIResult:
-        """Prueba las entradas en orden. Lanza AIError si todas fallan."""
+        """Prueba las entradas en orden. Lanza AIError si todas fallan.
+
+        Si `preferred_provider` está indicado, se intenta primero esa entrada
+        y luego el resto de la cadena como respaldo.
+        """
         if not self.entries:
             raise AIError("No hay proveedores de IA configurados.")
 
-        for entry in self.entries:
+        ordered = self._order_entries(preferred_provider)
+        for entry in ordered:
             if self._is_skipped(entry):
                 continue
             try:
