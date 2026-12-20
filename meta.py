@@ -268,6 +268,46 @@ def _top_spreads(datos: dict[str, Any], limite: int) -> list[tuple[dict[str, int
     return resultado
 
 
+def items_populares(nombre: str, limite: int = 8) -> list[tuple[str, float]]:
+    """Devuelve los items más usados de un Pokémon según el meta."""
+    ficha_datos = ficha(nombre)
+    if not ficha_datos:
+        return []
+    return list(ficha_datos.get("items") or [])[:limite]
+
+
+def set_default(nombre: str) -> dict[str, Any] | None:
+    """Devuelve un set por defecto del meta para el Pokémon (o None)."""
+    ficha_datos = ficha(nombre)
+    if not ficha_datos:
+        return None
+    set_: dict[str, Any] = {
+        "pokemon": ficha_datos["nombre"],
+        "item": "",
+        "ability": "",
+        "moves": [],
+        "nature": "Hardy",
+        "mode": "champions",
+        "level": 50,
+        "evs": {},
+        "ivs": {},
+    }
+    items = ficha_datos.get("items") or []
+    if items:
+        set_["item"] = items[0][0]
+    habs = ficha_datos.get("habilidades") or []
+    if habs:
+        set_["ability"] = habs[0][0]
+    movs = ficha_datos.get("movimientos") or []
+    set_["moves"] = [m[0] for m in movs[:4]]
+    spreads = ficha_datos.get("spreads") or []
+    if spreads:
+        reparto = spreads[0][0]
+        if isinstance(reparto, dict):
+            set_["evs"] = {k: int(v) for k, v in reparto.items()}
+    return set_
+
+
 def diagnostico() -> dict[str, Any]:
     """Devuelve un resumen de meta.json para diagnóstico rápido."""
     pokemon = meta if meta else _cargar_pokemon()

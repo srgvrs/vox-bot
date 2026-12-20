@@ -101,12 +101,60 @@ def _fila_a_equipo(fila: sqlite3.Row) -> Equipo:
     )
 
 
+def _validar_campos_opcionales(set_: dict[str, Any], idx: int) -> None:
+    """Valida los campos opcionales nuevos (naturaleza, modo, nivel, EV/IV)."""
+    import calculos
+
+    naturaleza = set_.get("nature")
+    if naturaleza is not None:
+        if not isinstance(naturaleza, str) or naturaleza not in calculos.NATURAS:
+            raise ValidacionError(
+                f"La naturaleza del set #{idx} no es válida: '{naturaleza}'."
+            )
+    modo = set_.get("mode")
+    if modo is not None and modo not in ("champions", "clasico"):
+        raise ValidacionError(
+            f"El modo del set #{idx} debe ser 'champions' o 'clasico'."
+        )
+    nivel = set_.get("level")
+    if nivel is not None:
+        if not isinstance(nivel, (int, float)) or not 1 <= int(nivel) <= 100:
+            raise ValidacionError(
+                f"El nivel del set #{idx} debe estar entre 1 y 100."
+            )
+    evs = set_.get("evs")
+    if evs is not None:
+        if not isinstance(evs, dict):
+            raise ValidacionError(
+                f"Los EV/SP del set #{idx} deben ser un diccionario."
+            )
+        limpio = {k: int(v) for k, v in evs.items() if isinstance(v, (int, float))}
+        if modo == "champions":
+            error = calculos.validar_sp(limpio)
+        else:
+            error = calculos.validar_evs(limpio)
+        if error:
+            raise ValidacionError(f"Set #{idx}: {error}")
+    ivs = set_.get("ivs")
+    if ivs is not None:
+        if not isinstance(ivs, dict):
+            raise ValidacionError(
+                f"Los IV del set #{idx} deben ser un diccionario."
+            )
+        for k, v in ivs.items():
+            if not isinstance(v, (int, float)) or not 0 <= int(v) <= 31:
+                raise ValidacionError(
+                    f"El IV de {k} en el set #{idx} debe estar entre 0 y 31."
+                )
+
+
 def validar_sets(sets: list[dict[str, Any]]) -> None:
     """Valida los sets de un equipo antes de guardarlos.
 
     Comprueba: máximo 6 Pokémon, máximo 4 movimientos por set, y que
     cada Pokémon y movimiento existan en `datos.pokedex` / `datos.moves`.
-    Lanza `ValidacionError` si algo falla.
+    También valida los campos opcionales nuevos (naturaleza, modo, nivel,
+    EV/SP, IV) si están presentes. Lanza `ValidacionError` si algo falla.
     """
     if not isinstance(sets, list):
         raise ValidacionError("Los sets deben ser una lista.")
@@ -125,25 +173,25 @@ def validar_sets(sets: list[dict[str, Any]]) -> None:
                 f"El Pokémon '{nombre_pk}' del set #{idx} no existe."
             )
         movs = set_.get("moves")
-        if movs is None:
-            continue
-        if not isinstance(movs, list):
-            raise ValidacionError(
-                f"Los movimientos del set #{idx} deben ser una lista."
-            )
-        if len(movs) > _MAX_MOVIMIENTOS:
-            raise ValidacionError(
-                f"El set #{idx} tiene más de {_MAX_MOVIMIENTOS} movimientos."
-            )
-        for mov in movs:
-            if not isinstance(mov, str) or not mov.strip():
+        if movs is not None:
+            if not isinstance(movs, list):
                 raise ValidacionError(
-                    f"Movimiento inválido en el set #{idx}."
+                    f"Los movimientos del set #{idx} deben ser una lista."
                 )
-            if datos.moves and datos.toid(mov) not in datos.moves:
+            if len(movs) > _MAX_MOVIMIENTOS:
                 raise ValidacionError(
-                    f"El movimiento '{mov}' del set #{idx} no existe."
+                    f"El set #{idx} tiene más de {_MAX_MOVIMIENTOS} movimientos."
                 )
+            for mov in movs:
+                if not isinstance(mov, str) or not mov.strip():
+                    raise ValidacionError(
+                        f"Movimiento inválido en el set #{idx}."
+                    )
+                if datos.moves and datos.toid(mov) not in datos.moves:
+                    raise ValidacionError(
+                        f"El movimiento '{mov}' del set #{idx} no existe."
+                    )
+        _validar_campos_opcionales(set_, idx)
 
 
 def _guardar_sync(user_id: int, nombre: str, sets: list[dict[str, Any]]) -> Equipo:
@@ -359,6 +407,75 @@ async def revocar(user_id: int, codigo: str) -> bool:
 async def obtener_compartido(codigo: str) -> Equipo | None:
     """Devuelve el equipo asociado a un código compartido, o None."""
     return await asyncio.to_thread(_obtener_compartido_sync, codigo)
+
+
+async def buscar_pokemon_en_equipos(
+    user_id: int, pid: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """Devuelve [(nombre_equipo, set)] donde el usuario tiene ese Pokémon."""
+    clave = datos.toid(pid)
+    resultado: list[tuple[str, dict[str, Any]]] = []
+    for equipo in await listar(user_id):
+        for set_ in equipo.sets:
+            if not isinstance(set_, dict):
+                continue
+            nombre_pk = set_.get("pokemon") or set_.get("species") or ""
+            if datos.toid(str(nombre_pk)) == clave:
+                resultado.append((equipo.nombre, set_))
+                break
+    return resultado
+
+
+async def upsert_set(
+    user_id: int, nombre_equipo: str, set_: dict[str, Any]
+) -> tuple[str, int]:
+    """Guarda o actualiza un set en un equipo del usuario.
+
+    Devuelve (accion, total) donde accion es 'actualizado' o 'agregado'.
+    Lanza ValidacionError si el set no es válido, EquipoNoEncontrado si el
+    equipo no existe, o LimiteEquiposError si el equipo está lleno.
+    """
+    equipo = await obtener(user_id, nombre_equipo)
+    if equipo is None:
+        raise EquipoNoEncontrado(f"No existe el equipo '{nombre_equipo}'.")
+    pid = datos.toid(str(set_.get("pokemon") or set_.get("species") or ""))
+    if not pid:
+        raise ValidacionError("El set no tiene Pokémon.")
+    item_nuevo = datos.toid(str(set_.get("item") or ""))
+    sets = [dict(s) for s in equipo.sets if isinstance(s, dict)]
+    indice = None
+    for i, s in enumerate(sets):
+        actual = datos.toid(str(s.get("pokemon") or s.get("species") or ""))
+        if actual == pid:
+            indice = i
+            break
+    if indice is None:
+        if len(sets) >= _MAX_POKEMON:
+            raise LimiteEquiposError(
+                f"El equipo ya tiene {_MAX_POKEMON} Pokémon."
+            )
+        if item_nuevo:
+            for s in sets:
+                if datos.toid(str(s.get("item") or "")) == item_nuevo:
+                    raise ValidacionError(
+                        f"El item '{set_.get('item')}' ya está en uso en el equipo."
+                    )
+        sets.append(set_)
+        accion = "agregado"
+    else:
+        if item_nuevo:
+            for i, s in enumerate(sets):
+                if i == indice:
+                    continue
+                if datos.toid(str(s.get("item") or "")) == item_nuevo:
+                    raise ValidacionError(
+                        f"El item '{set_.get('item')}' ya está en uso en el equipo."
+                    )
+        sets[indice] = set_
+        accion = "actualizado"
+    validar_sets(sets)
+    await guardar(user_id, nombre_equipo, sets)
+    return accion, len(sets)
 
 
 def _nombre_pokemon(set_: dict[str, Any]) -> str:

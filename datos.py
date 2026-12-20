@@ -227,6 +227,157 @@ def _es_stab(tipo_mov: str, tipos_pokemon: list[str]) -> bool:
     return tipo_mov.lower() in {t.lower() for t in tipos_pokemon}
 
 
+# Alias en español para búsqueda aproximada de movimientos.
+_MOVES_ES: dict[str, str] = {
+    "terremoto": "earthquake",
+    "lanzallamas": "flamethrower",
+    "rayo": "thunderbolt",
+    "ventisca": "blizzard",
+    "proteccion": "protect",
+    "proteger": "protect",
+    "descanso": "rest",
+    "somnifero": "spore",
+    "golpe cuerpo": "bodyslam",
+    "doble filo": "doubleedge",
+    "roca afilada": "stoneedge",
+    "onda certera": "focusblast",
+    "bola sombra": "shadowball",
+    "psiquico": "psychic",
+    "recuperacion": "recover",
+    "sintesis": "synthesis",
+    "danza dragon": "dragondance",
+    "danza espada": "swordsdance",
+    "danza aleteo": "quiverdance",
+    "danza lluvia": "raindance",
+    "danza solar": "sunnyday",
+    "trampa rocas": "stealthrock",
+    "puas": "spikes",
+    "puas toxicas": "toxicspikes",
+    "giro rapido": "rapidspin",
+    "despeje": "defog",
+    "respiro": "roost",
+    "viento afin": "tailwind",
+    "terreno electrico": "electricterrain",
+    "terreno herboso": "grassyterrain",
+    "terreno psiquico": "psychicterrain",
+    "terreno brumoso": "mistyterrain",
+    "sustituto": "substitute",
+    "toxico": "toxic",
+    "onda trueno": "thunderwave",
+    "puño drenaje": "drainpunch",
+    "combate cuerpo a cuerpo": "closecombat",
+    "a bocajarro": "closecombat",
+    "acua jet": "aquajet",
+    "puño bala": "bulletpunch",
+    "puño meteoro": "meteormash",
+    "garra dragon": "dragonclaw",
+    "garra umbria": "shadowclaw",
+    "garra metal": "metalclaw",
+    "colmillo fuego": "firefang",
+    "colmillo hielo": "icefang",
+    "colmillo trueno": "thunderfang",
+    "colmillo veneno": "poisonfang",
+    "colmillo psiquico": "psychicfangs",
+    "puño trueno": "thunderpunch",
+    "puño hielo": "icepunch",
+    "puño fuego": "firepunch",
+    "puño sombra": "shadowpunch",
+    "tijera x": "xscissor",
+    "cuchillada": "slash",
+    "retroceso": "doubleedge",
+    "truco": "trick",
+    "cambio": "trick",
+}
+
+
+def buscar_movimiento(nombre: str) -> str | None:
+    """Busca un movimiento por nombre (inglés o español) con tolerancia a errores.
+
+    Devuelve el id de Showdown (clave de `moves`) o None si no se encuentra.
+    """
+    if not nombre or not nombre.strip():
+        return None
+    clave = toid(nombre)
+    if not clave:
+        return None
+    if clave in moves:
+        return clave
+    alias = _MOVES_ES.get(nombre.strip().lower())
+    if alias and alias in moves:
+        return alias
+    alias_toid = _MOVES_ES.get(clave)
+    if alias_toid and alias_toid in moves:
+        return alias_toid
+    import difflib
+
+    candidatos = difflib.get_close_matches(clave, list(moves.keys()), n=1, cutoff=0.75)
+    return candidatos[0] if candidatos else None
+
+
+def aprende_movimiento(pid: str, mov_id: str) -> bool | None:
+    """Devuelve True/False si el Pokémon aprende el movimiento, o None sin datos."""
+    if not learnsets:
+        return None
+    entrada = learnsets.get(toid(pid))
+    if not isinstance(entrada, dict):
+        return None
+    learnset = entrada.get("learnset")
+    if not isinstance(learnset, dict):
+        return None
+    return toid(mov_id) in learnset
+
+
+def habilidades_pokemon(pid: str) -> list[str]:
+    """Devuelve los nombres oficiales de las habilidades del Pokémon."""
+    entrada = _buscar(pokedex, pid)
+    if not entrada:
+        return []
+    habs = entrada.get("abilities")
+    if not isinstance(habs, dict):
+        return []
+    return [nombre_habilidad(str(h)) for h in habs.values() if isinstance(h, str)]
+
+
+def set_default(pid: str) -> dict[str, Any]:
+    """Devuelve un set por defecto para el Pokémon (meta o set_sugerido).
+
+    Estructura: {"pokemon", "item", "ability", "moves", "nature", "mode",
+    "level", "evs", "ivs"}. Los campos sin datos quedan vacíos o con
+    valores por defecto.
+    """
+    import meta as _meta
+
+    set_: dict[str, Any] = {
+        "pokemon": pid,
+        "item": "",
+        "ability": "",
+        "moves": [],
+        "nature": "Hardy",
+        "mode": "champions",
+        "level": 50,
+        "evs": {},
+        "ivs": {},
+    }
+    ficha = _meta.ficha(pid)
+    if ficha:
+        items = ficha.get("items") or []
+        if items:
+            set_["item"] = items[0][0]
+        habs = ficha.get("habilidades") or []
+        if habs:
+            set_["ability"] = habs[0][0]
+        movs = ficha.get("movimientos") or []
+        set_["moves"] = [m[0] for m in movs[:4]]
+        spreads = ficha.get("spreads") or []
+        if spreads:
+            reparto = spreads[0][0]
+            if isinstance(reparto, dict):
+                set_["evs"] = {k: int(v) for k, v in reparto.items()}
+    if not set_["moves"]:
+        set_["moves"] = set_sugerido(pid)
+    return set_
+
+
 def set_sugerido(pid: str) -> list[str]:
     """Sugiere un set de 4 movimientos para un Pokémon sin datos de uso.
 

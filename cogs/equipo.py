@@ -284,9 +284,21 @@ class Equipo(commands.Cog):
                 if isinstance(movs, list) and movs
                 else "—"
             )
+            lineas = [f"Movimientos: {movs_txt}"]
+            nat = set_.get("nature")
+            if isinstance(nat, str) and nat:
+                lineas.append(f"Naturaleza: {nat}")
+            evs = set_.get("evs")
+            if isinstance(evs, dict) and evs:
+                etiqueta = "SP" if set_.get("mode") == "champions" else "EV"
+                reparto_txt = " / ".join(
+                    f"{int(v)} {k}" for k, v in evs.items() if isinstance(v, (int, float)) and v > 0
+                )
+                if reparto_txt:
+                    lineas.append(f"{etiqueta}: {reparto_txt}")
             embed.add_field(
                 name=f"{nombre}{item_txt}",
-                value=f"Movimientos: {movs_txt}",
+                value="\n".join(lineas),
                 inline=False,
             )
             embed.set_thumbnail(url=datos.sprite_url(pid))
