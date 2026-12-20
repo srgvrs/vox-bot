@@ -148,6 +148,34 @@ def _validar_campos_opcionales(set_: dict[str, Any], idx: int) -> None:
                 )
 
 
+def aplicar_set_por_defecto(set_: dict[str, Any]) -> dict[str, Any]:
+    """Rellena los campos vacíos de un set con set_default/set_sugerido.
+
+    Solo rellena item, ability, moves y nature si están vacíos; nunca
+    sobrescribe valores existentes. Devuelve el mismo dict (mutado).
+    """
+    if not isinstance(set_, dict):
+        return set_
+    pid = str(set_.get("pokemon") or set_.get("species") or "")
+    if not pid:
+        return set_
+    defecto = datos.set_default(pid)
+    if not isinstance(defecto, dict):
+        return set_
+    if not set_.get("item") and defecto.get("item"):
+        set_["item"] = defecto["item"]
+    if not set_.get("ability") and defecto.get("ability"):
+        set_["ability"] = defecto["ability"]
+    if not set_.get("moves") and defecto.get("moves"):
+        set_["moves"] = list(defecto["moves"])
+    if not set_.get("nature"):
+        import meta as _meta
+
+        nat = _meta.naturaleza_popular(pid) or defecto.get("nature") or "Hardy"
+        set_["nature"] = nat
+    return set_
+
+
 def validar_sets(sets: list[dict[str, Any]]) -> None:
     """Valida los sets de un equipo antes de guardarlos.
 
@@ -454,6 +482,8 @@ async def upsert_set(
             raise LimiteEquiposError(
                 f"El equipo ya tiene {_MAX_POKEMON} Pokémon."
             )
+        aplicar_set_por_defecto(set_)
+        item_nuevo = datos.toid(str(set_.get("item") or ""))
         if item_nuevo:
             for s in sets:
                 if datos.toid(str(s.get("item") or "")) == item_nuevo:

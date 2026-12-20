@@ -276,6 +276,40 @@ def items_populares(nombre: str, limite: int = 8) -> list[tuple[str, float]]:
     return list(ficha_datos.get("items") or [])[:limite]
 
 
+def movimientos_populares(nombre: str, limite: int = 25) -> list[tuple[str, float]]:
+    """Devuelve los movimientos más usados de un Pokémon según el meta."""
+    ficha_datos = ficha(nombre)
+    if not ficha_datos:
+        return []
+    return list(ficha_datos.get("movimientos") or [])[:limite]
+
+
+def habilidades_populares(nombre: str, limite: int = 25) -> list[tuple[str, float]]:
+    """Devuelve las habilidades más usadas de un Pokémon según el meta."""
+    ficha_datos = ficha(nombre)
+    if not ficha_datos:
+        return []
+    return list(ficha_datos.get("habilidades") or [])[:limite]
+
+
+def naturaleza_popular(nombre: str) -> str | None:
+    """Devuelve la naturaleza del spread más popular del meta, o None."""
+    ficha_datos = ficha(nombre)
+    if not ficha_datos:
+        return None
+    spreads = ficha_datos.get("spreads") or []
+    if not spreads:
+        return None
+    primero = spreads[0]
+    if isinstance(primero, (list, tuple)) and primero:
+        primero = primero[0]
+    if isinstance(primero, dict):
+        nat = primero.get("nature")
+        if isinstance(nat, str) and nat:
+            return nat
+    return None
+
+
 def set_default(nombre: str) -> dict[str, Any] | None:
     """Devuelve un set por defecto del meta para el Pokémon (o None)."""
     ficha_datos = ficha(nombre)

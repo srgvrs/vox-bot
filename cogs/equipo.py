@@ -255,10 +255,10 @@ class Equipo(commands.Cog):
             return
         nuevo_set: dict[str, Any] = {
             "pokemon": _nombre_visible_pokemon(pid),
-            "moves": datos.set_sugerido(pid),
         }
         if item_limpio:
             nuevo_set["item"] = item_limpio
+        equipos.aplicar_set_por_defecto(nuevo_set)
         sets = [*actual.sets, nuevo_set]
         try:
             await equipos.guardar(interaction.user.id, equipo, sets)

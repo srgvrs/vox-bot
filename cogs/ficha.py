@@ -736,71 +736,133 @@ class NombreEquipoModal(discord.ui.Modal, title="Crear equipo nuevo"):
         await self.view_ref.guardar_en_equipo(interaction, nombre)
 
 
-class ItemModal(discord.ui.Modal, title="Escribir item"):
-    """Modal para escribir un item manualmente."""
+class ItemOtroModal(discord.ui.Modal, title="Escribir item"):
+    """Modal para escribir un item con búsqueda aproximada."""
 
     item: discord.ui.TextInput = discord.ui.TextInput(
         label="Item", placeholder="Leftovers", required=True
     )
 
-    def __init__(self, view: "CalcView") -> None:
+    def __init__(self, editor: "EditorSetView") -> None:
         super().__init__()
-        self.view_ref = view
+        self.editor = editor
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        if interaction.user.id != self.view_ref.author_id:
+        if interaction.user.id != self.editor.author_id:
             await interaction.response.send_message(
                 "Solo quien invocó el comando puede usar este botón.",
                 ephemeral=True,
             )
             return
-        self.view_ref.item_editado = self.item.value.strip()
-        await self.view_ref.refresh(interaction)
+        texto = self.item.value.strip()
+        if not texto:
+            await interaction.response.send_message(
+                "El item no puede estar vacío.", ephemeral=True
+            )
+            return
+        import difflib
+
+        clave = datos.toid(texto)
+        candidatos = difflib.get_close_matches(
+            clave, list(datos.ITEMS_N.keys()), n=1, cutoff=0.6
+        )
+        self.editor.item_editado = candidatos[0] if candidatos else texto
+        self.editor.marcar_cambio()
+        self.editor._construir()
+        await interaction.response.edit_message(
+            embed=self.editor._embed(), attachments=[], view=self.editor
+        )
 
 
-class MovimientosModal(discord.ui.Modal, title="Editar movimientos"):
-    """Modal para editar los 4 movimientos del set."""
+class MovimientoOtroModal(discord.ui.Modal, title="Escribir movimiento"):
+    """Modal para escribir un movimiento con búsqueda aproximada."""
 
-    mov1: discord.ui.TextInput = discord.ui.TextInput(
-        label="Movimiento 1", required=False
-    )
-    mov2: discord.ui.TextInput = discord.ui.TextInput(
-        label="Movimiento 2", required=False
-    )
-    mov3: discord.ui.TextInput = discord.ui.TextInput(
-        label="Movimiento 3", required=False
-    )
-    mov4: discord.ui.TextInput = discord.ui.TextInput(
-        label="Movimiento 4", required=False
+    mov: discord.ui.TextInput = discord.ui.TextInput(
+        label="Movimiento", placeholder="Earthquake", required=True
     )
 
-    def __init__(self, view: "CalcView") -> None:
+    def __init__(self, editor: "EditorSetView") -> None:
         super().__init__()
-        self.view_ref = view
-        movs = view.movimientos_editados or []
-        for i, campo in enumerate((self.mov1, self.mov2, self.mov3, self.mov4)):
-            if i < len(movs):
-                campo.default = str(movs[i])
+        self.editor = editor
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        if interaction.user.id != self.view_ref.author_id:
+        if interaction.user.id != self.editor.author_id:
             await interaction.response.send_message(
                 "Solo quien invocó el comando puede usar este botón.",
                 ephemeral=True,
             )
             return
-        entradas = [self.mov1.value, self.mov2.value, self.mov3.value, self.mov4.value]
-        await self.view_ref.aplicar_movimientos(interaction, entradas)
+        texto = self.mov.value.strip()
+        if not texto:
+            await interaction.response.send_message(
+                "El movimiento no puede estar vacío.", ephemeral=True
+            )
+            return
+        mov_id = datos.buscar_movimiento(texto)
+        if mov_id is None:
+            await interaction.response.send_message(
+                f"No conozco el movimiento **{texto}**.", ephemeral=True
+            )
+            return
+        entrada = datos.moves.get(mov_id)
+        nombre_oficial = (
+            str(entrada.get("name")) if isinstance(entrada, dict) else mov_id
+        )
+        aviso = ""
+        aprende = datos.aprende_movimiento(self.editor.nombre, mov_id)
+        if aprende is False:
+            aviso = f" Aviso: **{nombre_oficial}** no lo aprende {self.editor.nombre}."
+        movs = list(self.editor.movimientos_editados)
+        reemplazado = ""
+        if len(movs) < 4:
+            movs.append(nombre_oficial)
+        else:
+            reemplazado = movs[-1]
+            movs[-1] = nombre_oficial
+        self.editor.movimientos_editados = movs[:4]
+        self.editor.marcar_cambio()
+        self.editor._construir()
+        await interaction.response.edit_message(
+            embed=self.editor._embed(), attachments=[], view=self.editor
+        )
+        if reemplazado:
+            await interaction.followup.send(
+                f"**{nombre_oficial}** reemplazó a **{reemplazado}**.{aviso}",
+                ephemeral=True,
+            )
+        elif aviso:
+            await interaction.followup.send(aviso.strip(), ephemeral=True)
 
 
-class EditarSetView(discord.ui.View):
-    """Vista para editar habilidad, item y movimientos del set."""
+class EditorSetView(discord.ui.View):
+    """Editor de set rediseñado: item, habilidad, movimientos y acciones.
 
-    def __init__(self, calc: "CalcView") -> None:
-        super().__init__(timeout=180)
+    Trabaja sobre un borrador (copia). Nada se guarda hasta pulsar
+    "Guardar en equipo". Si expira el timeout, se descartan los cambios.
+    """
+
+    def __init__(
+        self,
+        calc: "CalcView",
+        origen: str = "calc",
+        equipo_nombre: str | None = None,
+        slot_index: int | None = None,
+    ) -> None:
+        super().__init__(timeout=300)
         self.calc = calc
         self.author_id = calc.author_id
+        self.nombre = calc.nombre
+        self.origen = origen
+        self.equipo_nombre = equipo_nombre
+        self.slot_index = slot_index
+        self.item_editado = calc.item_editado
+        self.habilidad_editada = calc.habilidad_editada
+        self.movimientos_editados = list(calc.movimientos_editados)
+        self._cambios = False
         self._construir()
+
+    def marcar_cambio(self) -> None:
+        self._cambios = True
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -816,77 +878,420 @@ class EditarSetView(discord.ui.View):
             if isinstance(child, (discord.ui.Button, discord.ui.Select)):
                 child.disabled = True
 
-    def _construir(self) -> None:
-        self.clear_items()
-        habs = datos.habilidades_pokemon(self.calc.nombre)
-        if habs:
-            opciones = [
+    def _opciones_item(self) -> list[discord.SelectOption]:
+        populares = meta.items_populares(self.nombre, 24)
+        opciones: list[discord.SelectOption] = []
+        vistos: set[str] = set()
+        for nombre, pct in populares:
+            clave = datos.toid(nombre)
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            opciones.append(
+                discord.SelectOption(
+                    label=datos.nombre_item(nombre)[:100],
+                    value=nombre,
+                    description=f"{round(pct)}% de uso",
+                    default=(nombre == self.item_editado),
+                )
+            )
+        if self.item_editado and datos.toid(self.item_editado) not in vistos:
+            opciones.append(
+                discord.SelectOption(
+                    label=datos.nombre_item(self.item_editado)[:100],
+                    value=self.item_editado,
+                    description="Item actual",
+                    default=True,
+                )
+            )
+        opciones = opciones[:24]
+        opciones.append(
+            discord.SelectOption(
+                label="Otro item…",
+                value="__otro__",
+                description="Escribir un item manualmente",
+            )
+        )
+        return opciones
+
+    def _opciones_habilidad(self) -> list[discord.SelectOption]:
+        habs_pk = datos.habilidades_pokemon(self.nombre)
+        populares = dict(
+            (datos.toid(n), pct)
+            for n, pct in meta.habilidades_populares(self.nombre, 25)
+        )
+        opciones: list[discord.SelectOption] = []
+        vistos: set[str] = set()
+        for h in habs_pk:
+            clave = datos.toid(h)
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            pct = populares.get(clave)
+            desc = f"{round(pct)}% de uso" if pct is not None else None
+            opciones.append(
                 discord.SelectOption(
                     label=h[:100],
                     value=h,
-                    default=(h == self.calc.habilidad_editada),
+                    description=desc,
+                    default=(h == self.habilidad_editada),
                 )
-                for h in habs[:25]
-            ]
+            )
+        if self.habilidad_editada and datos.toid(self.habilidad_editada) not in vistos:
+            opciones.append(
+                discord.SelectOption(
+                    label=self.habilidad_editada[:100],
+                    value=self.habilidad_editada,
+                    description="Habilidad actual",
+                    default=True,
+                )
+            )
+        return opciones[:25]
+
+    def _opciones_movimiento(self) -> list[discord.SelectOption]:
+        populares = meta.movimientos_populares(self.nombre, 25)
+        pct_por_id = {datos.toid(n): pct for n, pct in populares}
+        opciones: list[discord.SelectOption] = []
+        vistos: set[str] = set()
+        for mov in self.movimientos_editados:
+            clave = datos.toid(mov)
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            entrada = datos.moves.get(clave)
+            if isinstance(entrada, dict):
+                oficial = str(entrada.get("name") or mov)
+                tipo = str(entrada.get("type", "—"))
+                cat = _categoria_corta(str(entrada.get("category", "")))
+                bp = entrada.get("basePower")
+                pot = str(int(bp)) if isinstance(bp, (int, float)) and bp > 0 else "—"
+            else:
+                oficial, tipo, cat, pot = mov, "—", "—", "—"
+            pct = pct_por_id.get(clave)
+            desc = f"{tipo} · {cat} · {pot}"
+            if pct is not None:
+                desc += f" · {round(pct)}%"
+            opciones.append(
+                discord.SelectOption(
+                    label=oficial[:100],
+                    value=oficial,
+                    description=desc[:100],
+                    default=True,
+                )
+            )
+        for nombre, pct in populares:
+            clave = datos.toid(nombre)
+            if clave in vistos:
+                continue
+            vistos.add(clave)
+            entrada = datos.moves.get(clave)
+            if isinstance(entrada, dict):
+                oficial = str(entrada.get("name") or nombre)
+                tipo = str(entrada.get("type", "—"))
+                cat = _categoria_corta(str(entrada.get("category", "")))
+                bp = entrada.get("basePower")
+                pot = str(int(bp)) if isinstance(bp, (int, float)) and bp > 0 else "—"
+            else:
+                oficial, tipo, cat, pot = nombre, "—", "—", "—"
+            opciones.append(
+                discord.SelectOption(
+                    label=oficial[:100],
+                    value=oficial,
+                    description=f"{tipo} · {cat} · {pot} · {round(pct)}%"[:100],
+                )
+            )
+            if len(opciones) >= 25:
+                break
+        if not opciones:
+            sugeridos = datos.set_sugerido(self.nombre)
+            for mov in sugeridos:
+                clave = datos.toid(mov)
+                if clave in vistos:
+                    continue
+                vistos.add(clave)
+                entrada = datos.moves.get(clave)
+                if isinstance(entrada, dict):
+                    oficial = str(entrada.get("name") or mov)
+                    tipo = str(entrada.get("type", "—"))
+                    cat = _categoria_corta(str(entrada.get("category", "")))
+                    bp = entrada.get("basePower")
+                    pot = str(int(bp)) if isinstance(bp, (int, float)) and bp > 0 else "—"
+                else:
+                    oficial, tipo, cat, pot = mov, "—", "—", "—"
+                opciones.append(
+                    discord.SelectOption(
+                        label=oficial[:100],
+                        value=oficial,
+                        description=f"{tipo} · {cat} · {pot}"[:100],
+                    )
+                )
+        return opciones[:25]
+
+    def _construir(self) -> None:
+        self.clear_items()
+        opciones_item = self._opciones_item()
+        self.sel_item = discord.ui.Select(
+            placeholder="Elige un item",
+            options=opciones_item,
+            row=0,
+        )
+        self.sel_item.callback = self._on_item
+        self.add_item(self.sel_item)
+
+        opciones_hab = self._opciones_habilidad()
+        if opciones_hab:
             self.sel_hab = discord.ui.Select(
-                placeholder="Habilidad…", options=opciones, row=0
+                placeholder="Elige una habilidad",
+                options=opciones_hab,
+                row=1,
             )
             self.sel_hab.callback = self._on_hab
             self.add_item(self.sel_hab)
 
-        items = meta.items_populares(self.calc.nombre, 8)
-        opciones_item = [
-            discord.SelectOption(
-                label=datos.nombre_item(nombre)[:100],
-                value=nombre,
-                default=(nombre == self.calc.item_editado),
+        opciones_mov = self._opciones_movimiento()
+        if opciones_mov:
+            self.sel_mov = discord.ui.Select(
+                placeholder="Elige hasta 4 movimientos",
+                options=opciones_mov,
+                min_values=0,
+                max_values=min(4, len(opciones_mov)),
+                row=2,
             )
-            for nombre, _ in items
-        ]
-        if opciones_item:
-            self.sel_item = discord.ui.Select(
-                placeholder="Item…", options=opciones_item, row=1
-            )
-            self.sel_item.callback = self._on_item
-            self.add_item(self.sel_item)
+            self.sel_mov.callback = self._on_movs
+            self.add_item(self.sel_mov)
 
-        self.btn_item_otro = discord.ui.Button(
-            label="Escribir otro item", style=discord.ButtonStyle.secondary, row=2
-        )
-        self.btn_item_otro.callback = self._on_item_otro
-        self.btn_movs = discord.ui.Button(
-            label="Editar movimientos", style=discord.ButtonStyle.primary, row=2
-        )
-        self.btn_movs.callback = self._on_movs
-        self.btn_volver = discord.ui.Button(
-            label="Volver a la calculadora",
+        self.btn_otro_mov = discord.ui.Button(
+            label="Otro movimiento…",
             style=discord.ButtonStyle.secondary,
-            row=2,
+            row=3,
         )
-        self.btn_volver.callback = self._on_volver
-        for b in (self.btn_item_otro, self.btn_movs, self.btn_volver):
+        self.btn_otro_mov.callback = self._on_otro_mov
+        self.btn_nat = discord.ui.Button(
+            label="Naturaleza/Stats",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+        )
+        self.btn_nat.callback = self._on_nat
+        self.btn_restaurar = discord.ui.Button(
+            label="Restaurar set popular",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+        )
+        self.btn_restaurar.callback = self._on_restaurar
+        for b in (self.btn_otro_mov, self.btn_nat, self.btn_restaurar):
             self.add_item(b)
 
-    async def _on_hab(self, interaction: discord.Interaction) -> None:
-        self.calc.habilidad_editada = self.sel_hab.values[0]
-        self._construir()
-        await interaction.response.edit_message(view=self)
+        self.btn_guardar = discord.ui.Button(
+            label="💾 Guardar en equipo",
+            style=discord.ButtonStyle.success,
+            row=4,
+        )
+        self.btn_guardar.callback = self._on_guardar
+        self.btn_exportar = discord.ui.Button(
+            label="📤 Exportar Pokepaste",
+            style=discord.ButtonStyle.secondary,
+            row=4,
+        )
+        self.btn_exportar.callback = self._on_exportar
+        self.btn_volver = discord.ui.Button(
+            label="Volver",
+            style=discord.ButtonStyle.secondary,
+            row=4,
+        )
+        self.btn_volver.callback = self._on_volver
+        for b in (self.btn_guardar, self.btn_exportar, self.btn_volver):
+            self.add_item(b)
+
+    def _embed(self) -> discord.Embed:
+        entrada = datos.datos_pokemon(self.nombre)
+        tipos = entrada.get("types") if entrada else None
+        tipos_txt = (
+            " / ".join(str(t) for t in tipos)
+            if isinstance(tipos, list) and tipos
+            else "—"
+        )
+        tipo_principal = str(tipos[0]) if isinstance(tipos, list) and tipos else None
+        embed = discord.Embed(
+            title=f"Editando: {self.nombre} · {tipos_txt}",
+            color=discord.Color(datos.color_por_tipo(tipo_principal)),
+        )
+        embed.set_thumbnail(url=datos.sprite_url(self.nombre))
+        embed.add_field(
+            name="Item",
+            value=datos.nombre_item(self.item_editado) if self.item_editado else "—",
+            inline=True,
+        )
+        embed.add_field(
+            name="Habilidad",
+            value=datos.nombre_habilidad(self.habilidad_editada)
+            if self.habilidad_editada
+            else "—",
+            inline=True,
+        )
+        nat = self.calc.nat
+        embed.add_field(
+            name="Naturaleza",
+            value=f"{_NATURAS_ES_INV.get(nat, nat)} ({nat})",
+            inline=True,
+        )
+        embed.add_field(
+            name="Modo",
+            value="Champions" if self.calc.es_champions else "Clásico",
+            inline=True,
+        )
+        if self.movimientos_editados:
+            embed.add_field(
+                name="Movimientos",
+                value=_tabla_movimientos_simples(self.movimientos_editados),
+                inline=False,
+            )
+        else:
+            embed.add_field(name="Movimientos", value="—", inline=False)
+        base = self.calc._base_stats()
+        if base:
+            finales = _calcular_finales(
+                self.nombre,
+                base,
+                self.calc.reparto,
+                self.calc.nat,
+                self.calc.es_champions,
+                self.calc.nivel,
+                self.calc.iv,
+            )
+            embed.add_field(
+                name="Stats finales",
+                value=_tabla_calc(
+                    base,
+                    self.calc.reparto,
+                    finales,
+                    self.calc.nat,
+                    self.calc.es_champions,
+                    self.calc.nivel,
+                    self.calc.iv,
+                ),
+                inline=False,
+            )
+        pie = "● Cambios sin guardar" if self._cambios else "Sin cambios"
+        embed.set_footer(text=pie)
+        return embed
 
     async def _on_item(self, interaction: discord.Interaction) -> None:
-        self.calc.item_editado = self.sel_item.values[0]
+        valor = self.sel_item.values[0]
+        if valor == "__otro__":
+            await interaction.response.send_modal(ItemOtroModal(self))
+            return
+        self.item_editado = valor
+        self.marcar_cambio()
         self._construir()
-        await interaction.response.edit_message(view=self)
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=self
+        )
 
-    async def _on_item_otro(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(ItemModal(self.calc))
+    async def _on_hab(self, interaction: discord.Interaction) -> None:
+        self.habilidad_editada = self.sel_hab.values[0]
+        self.marcar_cambio()
+        self._construir()
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=self
+        )
 
     async def _on_movs(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(MovimientosModal(self.calc))
+        self.movimientos_editados = list(self.sel_mov.values)[:4]
+        self.marcar_cambio()
+        self._construir()
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=self
+        )
 
-    async def _on_volver(self, interaction: discord.Interaction) -> None:
+    async def _on_otro_mov(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(MovimientoOtroModal(self))
+
+    async def _on_nat(self, interaction: discord.Interaction) -> None:
+        self.calc.habilidad_editada = self.habilidad_editada
+        self.calc.item_editado = self.item_editado
+        self.calc.movimientos_editados = list(self.movimientos_editados)
         self.calc._construir()
         await interaction.response.edit_message(
             embed=self.calc._embed(), attachments=[], view=self.calc
+        )
+
+    async def _on_restaurar(self, interaction: discord.Interaction) -> None:
+        defecto = datos.set_default(self.nombre)
+        if isinstance(defecto, dict):
+            if defecto.get("item"):
+                self.item_editado = str(defecto["item"])
+            if defecto.get("ability"):
+                self.habilidad_editada = str(defecto["ability"])
+            if defecto.get("moves"):
+                self.movimientos_editados = list(defecto["moves"])[:4]
+        self.marcar_cambio()
+        self._construir()
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=self
+        )
+
+    async def _on_guardar(self, interaction: discord.Interaction) -> None:
+        set_ = self.calc._set_actual()
+        set_["item"] = self.item_editado
+        set_["ability"] = self.habilidad_editada
+        set_["moves"] = list(self.movimientos_editados)
+        if self.origen == "equipo" and self.equipo_nombre is not None:
+            try:
+                accion, total = await equipos.upsert_set(
+                    self.author_id, self.equipo_nombre, set_
+                )
+            except equipos.LimiteEquiposError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            except equipos.ValidacionError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            except Exception:
+                logger.exception("Error guardando set desde editor")
+                await interaction.response.send_message(
+                    "No se pudo guardar el set.", ephemeral=True
+                )
+                return
+            self._cambios = False
+            await interaction.response.send_message(
+                f"**{self.nombre}** {accion} en **{self.equipo_nombre}** ({total}/6).",
+                ephemeral=True,
+            )
+            return
+        equipos_usuario = await equipos.listar(self.author_id)
+        nombres = [e.nombre for e in equipos_usuario]
+        view = GuardarEquipoView(self.calc, nombres)
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=view
+        )
+
+    async def _on_exportar(self, interaction: discord.Interaction) -> None:
+        set_ = self.calc._set_actual()
+        set_["item"] = self.item_editado
+        set_["ability"] = self.habilidad_editada
+        set_["moves"] = list(self.movimientos_editados)
+        texto = equipos.exportar_set_pokepaste(set_)
+        await enviar_export(interaction, texto, self.nombre, self.author_id)
+
+    async def _on_volver(self, interaction: discord.Interaction) -> None:
+        if self.origen == "equipo" and self.equipo_nombre is not None:
+            from cogs.equipo import EquipoVerView, embed_equipo
+
+            actual = await equipos.obtener(self.author_id, self.equipo_nombre)
+            if actual is None:
+                await interaction.response.send_message(
+                    "El equipo ya no existe.", ephemeral=True
+                )
+                return
+            embed = embed_equipo(actual)
+            view = EquipoVerView(actual, self.author_id)
+            await interaction.response.edit_message(
+                embed=embed, attachments=[], view=view
+            )
+            return
+        embed = embed_ficha(self.calc.ficha, self.calc.ficha_view.pagina)
+        await interaction.response.edit_message(
+            embed=embed, attachments=[], view=self.calc.ficha_view
         )
 
 
@@ -1334,9 +1739,9 @@ class CalcView(discord.ui.View):
                 self.item_editado = str(defecto.get("item") or "")
             if not self.movimientos_editados:
                 self.movimientos_editados = list(defecto.get("moves") or [])
-        view = EditarSetView(self)
+        view = EditorSetView(self, origen="calc")
         await interaction.response.edit_message(
-            embed=self._embed(), attachments=[], view=view
+            embed=view._embed(), attachments=[], view=view
         )
 
     async def _on_guardar(self, interaction: discord.Interaction) -> None:
