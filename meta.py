@@ -1,21 +1,33 @@
 """Descarga y consulta de estadísticas de Smogon (formato chaos)."""
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 import logging
-from datetime import date
+import os
+import re
+import tempfile
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import aiohttp
+import requests
 
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://www.smogon.com/stats"
-_META_PATH = Path("meta.json")
+_META_PATH = Path(__file__).resolve().parent / "meta.json"
 _TIMEOUT = aiohttp.ClientTimeout(total=10)
 _MAX_RETRIES = 2
+_REQUESTS_TIMEOUT = 30
+_MESES_A_MIRAR = 3
+_META_MAX_AGE_DAYS = 30
+
+# Diccionario en memoria con los datos de meta.json. Se modifica in-place
+# (clear/update) para que las referencias existentes sigan siendo válidas.
+meta: dict[str, Any] = {}
 
 
 def _mes_anterior(anio: int, mes: int) -> tuple[int, int]:
@@ -204,3 +216,119 @@ def diagnostico() -> dict[str, Any]:
         "total": len(pokemon),
         "ejemplos": list(pokemon)[:15],
     }
+
+
+def meses_candidatos(cantidad: int = _MESES_A_MIRAR) -> list[str]:
+    """Devuelve los últimos `cantidad` meses en formato 'YYYY-MM' (más reciente primero)."""
+    hoy = date.today()
+    anio, mes = hoy.year, hoy.month
+    resultado: list[str] = []
+    for _ in range(cantidad):
+        resultado.append(f"{anio}-{mes:02d}")
+        anio, mes = _mes_anterior(anio, mes)
+    return resultado
+
+
+def _listar_chaos_sync(mes: str) -> list[str]:
+    """Lista los archivos del directorio chaos de un mes (bloqueante)."""
+    url = f"{_BASE_URL}/{mes}/chaos/"
+    try:
+        resp = requests.get(url, timeout=_REQUESTS_TIMEOUT)
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        logger.warning("No se pudo listar %s: %s", url, exc)
+        return []
+    return re.findall(r'href="([^"]+\.json)"', resp.text)
+
+
+async def elegir_archivo(mes: str) -> str | None:
+    """Elige el archivo chaos de VGC con rating 1760 para el mes dado.
+
+    Lista el directorio chaos del mes y devuelve el nombre del archivo que
+    contiene "vgc" y termina en "-1760.json". Devuelve None si no hay.
+    """
+    archivos = await asyncio.to_thread(_listar_chaos_sync, mes)
+    for nombre in archivos:
+        if "vgc" in nombre.lower() and nombre.endswith("-1760.json"):
+            return nombre
+    return None
+
+
+def _descargar_sync(url: str) -> dict[str, Any]:
+    """Descarga un JSON (bloqueante). Lanza excepción si falla."""
+    resp = requests.get(url, timeout=_REQUESTS_TIMEOUT)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _escribir_atomico(path: Path, data: dict[str, Any]) -> None:
+    """Escribe JSON de forma atómica (tmp + replace) en la ruta indicada."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".meta-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+async def actualizar_meta() -> Path:
+    """Descarga el chaos VGC 1760 más reciente y lo guarda en meta.json.
+
+    Prueba los últimos meses (más reciente primero) y usa el primer archivo
+    que contenga "vgc" y termine en "-1760.json". Escritura atómica.
+    """
+    for mes in meses_candidatos():
+        archivo = await elegir_archivo(mes)
+        if archivo is None:
+            logger.info("Sin archivo VGC 1760 en %s; probando mes anterior", mes)
+            continue
+        url = f"{_BASE_URL}/{mes}/chaos/{archivo}"
+        try:
+            data = await asyncio.to_thread(_descargar_sync, url)
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Error al descargar %s: %s", url, exc)
+            continue
+        pokemon = data.get("data", data)
+        if not isinstance(pokemon, dict) or not pokemon:
+            logger.warning("JSON vacío o inválido en %s", url)
+            continue
+        await asyncio.to_thread(_escribir_atomico, _META_PATH, pokemon)
+        logger.info(
+            "meta.json actualizado desde %s (%d Pokémon)", url, len(pokemon)
+        )
+        return _META_PATH
+    raise FileNotFoundError(
+        "No se encontró ningún archivo VGC 1760 en los últimos meses."
+    )
+
+
+def cargar_meta() -> bool:
+    """Carga meta.json en el dict global `meta` (in-place). Devuelve True si ok."""
+    pokemon = _cargar_pokemon()
+    if pokemon is None:
+        return False
+    meta.clear()
+    meta.update(pokemon)
+    return True
+
+
+def meta_vieja() -> bool:
+    """Devuelve True si meta.json no existe o tiene más de 30 días."""
+    if not _META_PATH.exists():
+        return True
+    try:
+        mtime = datetime.fromtimestamp(
+            _META_PATH.stat().st_mtime, tz=timezone.utc
+        )
+    except OSError:
+        return True
+    edad = datetime.now(tz=timezone.utc) - mtime
+    return edad.days >= _META_MAX_AGE_DAYS

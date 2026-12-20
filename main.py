@@ -16,10 +16,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import meta as meta_module
 from config import settings
 from services.video_cache import video_cache
 from services.video_queue import video_queue
 from utils.errors import UNEXPECTED_ERROR_MESSAGE, new_error_ref, report_error
+from utils.permisos import admin_only
 
 COGS = [
     "cogs.imagenes",
@@ -46,6 +48,8 @@ class MediaBot(commands.Bot):
             await self.load_extension(cog)
         await video_queue.start()
         video_cache.start()
+        meta_module.cargar_meta()
+        self._meta_task.start()
         _log_admin_ids()
         await _log_versions()
         self.tree.on_error = self._on_tree_error
@@ -142,6 +146,44 @@ class MediaBot(commands.Bot):
         except discord.HTTPException:
             logging.getLogger(__name__).exception(
                 "No se pudo responder al error del comando"
+            )
+
+    @tasks.loop(hours=24)
+    async def _meta_task(self) -> None:
+        """Actualiza meta.json cada 24 h si está viejo o ausente."""
+        try:
+            if meta_module.meta_vieja():
+                logging.info("meta.json viejo o ausente; actualizando...")
+                await meta_module.actualizar_meta()
+                meta_module.cargar_meta()
+            else:
+                logging.debug("meta.json vigente; no se actualiza.")
+        except Exception as exc:
+            logging.warning("No se pudo actualizar meta.json: %s", exc)
+
+    @_meta_task.before_loop
+    async def _before_meta_task(self) -> None:
+        await self.wait_until_ready()
+
+    @app_commands.command(
+        name="actualizar_meta",
+        description="Fuerza la actualización de meta.json (solo admins)",
+    )
+    @admin_only()
+    async def actualizar_meta(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await meta_module.actualizar_meta()
+            meta_module.cargar_meta()
+            diag = meta_module.diagnostico()
+            await interaction.followup.send(
+                f"meta.json actualizado ({diag.get('total', 0)} Pokémon).",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            logging.exception("Error en /actualizar_meta: %s", exc)
+            await interaction.followup.send(
+                f"No se pudo actualizar meta.json: {exc}", ephemeral=True
             )
 
     @app_commands.command(
