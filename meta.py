@@ -182,11 +182,13 @@ def _buscar_clave(pokemon: dict[str, Any], nombre: str) -> str | None:
 def ficha(nombre: str) -> dict[str, Any] | None:
     """Devuelve el top de habilidades, items, movimientos y compañeros.
 
-    Lee meta.json. Devuelve None si el Pokémon no está en los datos.
-    La búsqueda es tolerante a mayúsculas y a errores de tipeo leves.
+    Usa el dict en memoria `meta` (poblado por `cargar_meta()`); si está
+    vacío, intenta leer meta.json del disco. Devuelve None si el Pokémon
+    no está en los datos. La búsqueda es tolerante a mayúsculas y a
+    errores de tipeo leves.
     """
-    pokemon = _cargar_pokemon()
-    if pokemon is None:
+    pokemon: dict[str, Any] | None = meta if meta else _cargar_pokemon()
+    if not pokemon:
         return None
 
     clave = _buscar_clave(pokemon, nombre)
@@ -208,8 +210,8 @@ def ficha(nombre: str) -> dict[str, Any] | None:
 
 def diagnostico() -> dict[str, Any]:
     """Devuelve un resumen de meta.json para diagnóstico rápido."""
-    pokemon = _cargar_pokemon()
-    if pokemon is None:
+    pokemon = meta if meta else _cargar_pokemon()
+    if not pokemon:
         return {"ok": False, "motivo": "meta.json ausente o ilegible"}
     return {
         "ok": True,
