@@ -20,13 +20,377 @@ import equipos
 logger = logging.getLogger(__name__)
 
 
+class PublicEquipoView(discord.ui.View):
+    """Vista de la copia pública del equipo: solo el botón Ocultar."""
+
+    def __init__(self, author_id: int) -> None:
+        super().__init__(timeout=600)
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede ocultar este mensaje.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(
+        label="🙈 Ocultar",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    async def btn_ocultar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        """Borra el mensaje público del equipo."""
+        try:
+            await interaction.message.delete()
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            await interaction.response.send_message(
+                "El mensaje público ya no existe o no se pudo borrar.",
+                ephemeral=True,
+            )
+            return
+        except Exception:
+            logger.exception("Error borrando mensaje público del equipo")
+            await interaction.response.send_message(
+                "No se pudo borrar el mensaje público.", ephemeral=True
+            )
+
+
+class ConfirmarBorrarView(discord.ui.View):
+    """Confirmación en dos pasos para borrar un equipo."""
+
+    def __init__(self, equipo: equipos.Equipo, author_id: int) -> None:
+        super().__init__(timeout=60)
+        self.equipo = equipo
+        self.author_id = author_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar este botón.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(
+        label="🗑️ Confirmar borrado",
+        style=discord.ButtonStyle.danger,
+        row=0,
+    )
+    async def btn_confirmar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        try:
+            borrado = await equipos.borrar(self.author_id, self.equipo.nombre)
+        except Exception:
+            logger.exception("Error borrando equipo")
+            await interaction.response.send_message(
+                "No se pudo borrar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        if not borrado:
+            await interaction.response.send_message(
+                f"El equipo **{self.equipo.nombre}** ya no existe.",
+                ephemeral=True,
+            )
+            return
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content=f"Equipo **{self.equipo.nombre}** borrado.",
+            embed=None,
+            view=self,
+        )
+
+    @discord.ui.button(
+        label="Cancelar",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    async def btn_cancelar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            content="Borrado cancelado.", embed=None, view=self
+        )
+
+
+class RenombrarModal(discord.ui.Modal, title="Renombrar equipo"):
+    """Modal para renombrar un equipo."""
+
+    def __init__(
+        self,
+        equipo: equipos.Equipo,
+        author_id: int,
+        view: "EquipoVerView",
+    ) -> None:
+        super().__init__()
+        self.equipo = equipo
+        self.author_id = author_id
+        self.view_ref = view
+        self.nombre_input = discord.ui.TextInput(
+            label="Nuevo nombre",
+            default=equipo.nombre,
+            max_length=_MAX_NOMBRE_EQUIPO,
+            required=True,
+        )
+        self.add_item(self.nombre_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        nuevo = self.nombre_input.value.strip()
+        if not nuevo:
+            await interaction.response.send_message(
+                "El nombre no puede estar vacío.", ephemeral=True
+            )
+            return
+        if len(nuevo) > _MAX_NOMBRE_EQUIPO:
+            await interaction.response.send_message(
+                f"El nombre no puede superar {_MAX_NOMBRE_EQUIPO} caracteres.",
+                ephemeral=True,
+            )
+            return
+        if nuevo == self.equipo.nombre:
+            await interaction.response.send_message(
+                "El nombre es el mismo; no hay cambios.", ephemeral=True
+            )
+            return
+        existente = await equipos.obtener(self.author_id, nuevo)
+        if existente is not None:
+            await interaction.response.send_message(
+                f"Ya tienes un equipo llamado **{nuevo}**.", ephemeral=True
+            )
+            return
+        try:
+            await equipos.guardar(self.author_id, nuevo, self.equipo.sets)
+            await equipos.borrar(self.author_id, self.equipo.nombre)
+        except Exception:
+            logger.exception("Error renombrando equipo")
+            await interaction.response.send_message(
+                "No se pudo renombrar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        self.equipo.nombre = nuevo
+        embeds = _embeds_equipo(self.equipo)
+        try:
+            await interaction.response.edit_message(embeds=embeds, view=self.view_ref)
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                f"Equipo renombrado a **{nuevo}**.", ephemeral=True
+            )
+
+
+class CrearEquipoModal(discord.ui.Modal, title="Crear equipo nuevo"):
+    """Modal para crear un equipo nuevo desde el menú de /equipo ver."""
+
+    def __init__(self, author_id: int) -> None:
+        super().__init__()
+        self.author_id = author_id
+        self.nombre_input = discord.ui.TextInput(
+            label="Nombre del equipo",
+            max_length=_MAX_NOMBRE_EQUIPO,
+            required=True,
+        )
+        self.add_item(self.nombre_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        nombre = self.nombre_input.value.strip()
+        if not nombre:
+            await interaction.response.send_message(
+                "El nombre no puede estar vacío.", ephemeral=True
+            )
+            return
+        if len(nombre) > _MAX_NOMBRE_EQUIPO:
+            await interaction.response.send_message(
+                f"El nombre no puede superar {_MAX_NOMBRE_EQUIPO} caracteres.",
+                ephemeral=True,
+            )
+            return
+        existente = await equipos.obtener(self.author_id, nombre)
+        if existente is not None:
+            await interaction.response.send_message(
+                f"Ya tienes un equipo llamado **{nombre}**.", ephemeral=True
+            )
+            return
+        try:
+            await equipos.guardar(self.author_id, nombre, [])
+        except equipos.LimiteEquiposError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error creando equipo")
+            await interaction.response.send_message(
+                "No se pudo crear el equipo. Inténtalo de nuevo.", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"Equipo **{nombre}** creado. Usa `/equipo agregar` para añadir Pokémon.",
+            ephemeral=True,
+        )
+
+
+class ImportarPasteModal(discord.ui.Modal, title="Importar paste de Showdown"):
+    """Modal para pegar texto en formato Showdown."""
+
+    def __init__(self, author_id: int) -> None:
+        super().__init__()
+        self.author_id = author_id
+        self.texto_input = discord.ui.TextInput(
+            label="Pega aquí el equipo (formato Showdown)",
+            style=discord.TextStyle.paragraph,
+            required=True,
+            max_length=4000,
+        )
+        self.add_item(self.texto_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        texto = self.texto_input.value
+        try:
+            sets = equipos.parsear_pokepaste(texto)
+        except Exception:
+            logger.exception("Error parseando paste manual")
+            await interaction.response.send_message(
+                "No se pudo interpretar el texto. Revisa el formato.",
+                ephemeral=True,
+            )
+            return
+        if not sets:
+            await interaction.response.send_message(
+                "No se encontró ningún Pokémon en el texto.", ephemeral=True
+            )
+            return
+        try:
+            equipos.validar_sets(sets)
+        except equipos.ValidacionError as exc:
+            await interaction.response.send_message(
+                f"El paste no es válido: {exc}", ephemeral=True
+            )
+            return
+        nombre = "Paste importado"
+        existente = await equipos.obtener(self.author_id, nombre)
+        if existente is not None:
+            sufijo = 2
+            while True:
+                candidato = f"{nombre} ({sufijo})"
+                if await equipos.obtener(self.author_id, candidato) is None:
+                    nombre = candidato
+                    break
+                sufijo += 1
+        try:
+            await equipos.guardar(self.author_id, nombre, sets)
+        except equipos.LimiteEquiposError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except equipos.ValidacionError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error guardando paste manual")
+            await interaction.response.send_message(
+                "No se pudo guardar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            f"Equipo importado como **{nombre}** "
+            f"({len(sets)}/{_MAX_POKEMON} Pokémon).",
+            ephemeral=True,
+        )
+
+
+class CompartirView(discord.ui.View):
+    """Vista para gestionar códigos compartidos de un equipo."""
+
+    def __init__(
+        self,
+        equipo: equipos.Equipo,
+        author_id: int,
+        codigos: list[tuple[str, str]],
+    ) -> None:
+        super().__init__(timeout=180)
+        self.equipo = equipo
+        self.author_id = author_id
+        self.codigos = codigos
+        for codigo, _fecha in codigos:
+            self.add_item(_BotonRevocar(codigo, author_id))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar este botón.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+
+class _BotonRevocar(discord.ui.Button):
+    """Botón para revocar un código compartido concreto."""
+
+    def __init__(self, codigo: str, author_id: int) -> None:
+        super().__init__(
+            label=f"🚫 Revocar {codigo}",
+            style=discord.ButtonStyle.danger,
+            row=0,
+        )
+        self.codigo = codigo
+        self.author_id = author_id
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            borrado = await equipos.revocar(self.author_id, self.codigo)
+        except Exception:
+            logger.exception("Error revocando código")
+            await interaction.response.send_message(
+                "No se pudo revocar el código. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        if not borrado:
+            await interaction.response.send_message(
+                f"El código `{self.codigo}` ya no existe.", ephemeral=True
+            )
+            return
+        self.disabled = True
+        await interaction.response.edit_message(view=self.view)
+        await interaction.followup.send(
+            f"Código `{self.codigo}` revocado.", ephemeral=True
+        )
+
+
 class EquipoVerView(discord.ui.View):
-    """Vista del embed de /equipo ver con botón para exportar el equipo."""
+    """Vista del embed de /equipo ver con botones de gestión."""
 
     def __init__(self, equipo: equipos.Equipo, author_id: int) -> None:
         super().__init__(timeout=180)
         self.equipo = equipo
         self.author_id = author_id
+        self.mensaje_publico: discord.Message | None = None
         if not any(_set_vacio(s) for s in equipo.sets if isinstance(s, dict)):
             self.btn_completar.disabled = True
 
@@ -106,10 +470,148 @@ class EquipoVerView(discord.ui.View):
             ephemeral=True,
         )
 
+    @discord.ui.button(
+        label="👁️ Mostrar a todos",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def btn_ojo(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        """Publica una copia de solo lectura del equipo en el canal."""
+        restante = _eye_cooldown_restante(self.author_id)
+        if restante > 0:
+            await interaction.response.send_message(
+                f"Espera {restante} s antes de volver a mostrar el equipo.",
+                ephemeral=True,
+            )
+            return
+        _marcar_eye_cooldown(self.author_id)
+        embeds = _embeds_equipo(self.equipo)
+        view_publica = PublicEquipoView(self.author_id)
+        try:
+            mensaje = await interaction.channel.send(
+                embeds=embeds,
+                view=view_publica,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            logger.exception("Error publicando equipo en el canal")
+            await interaction.response.send_message(
+                "No se pudo publicar el equipo en el canal.", ephemeral=True
+            )
+            return
+        self.mensaje_publico = mensaje
+        await interaction.response.send_message(
+            "Equipo publicado en el canal.", ephemeral=True
+        )
+
+    @discord.ui.button(
+        label="🔗 Compartir",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def btn_compartir(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        """Genera o lista códigos compartidos del equipo."""
+        try:
+            activos = await equipos.listar_compartidos(
+                self.author_id, self.equipo.nombre
+            )
+        except Exception:
+            logger.exception("Error listando códigos compartidos")
+            await interaction.response.send_message(
+                "No se pudieron consultar los códigos compartidos.",
+                ephemeral=True,
+            )
+            return
+        if activos:
+            lineas = [
+                f"`{codigo}` — {fecha}" for codigo, fecha in activos
+            ]
+            view = CompartirView(self.equipo, self.author_id, activos)
+            await interaction.response.send_message(
+                "Este equipo ya tiene códigos activos:\n"
+                + "\n".join(lineas),
+                view=view,
+                ephemeral=True,
+            )
+            return
+        try:
+            codigo = await equipos.compartir(
+                self.author_id, self.equipo.nombre
+            )
+        except equipos.EquipoNoEncontrado as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        except Exception:
+            logger.exception("Error compartiendo equipo")
+            await interaction.response.send_message(
+                "No se pudo compartir el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        view = CompartirView(
+            self.equipo, self.author_id, [(codigo, "ahora")]
+        )
+        await interaction.response.send_message(
+            f"Código para **{self.equipo.nombre}**: `{codigo}`\n"
+            f"Otros usuarios pueden importarlo con `/equipo importar`.",
+            view=view,
+            ephemeral=True,
+        )
+
+    @discord.ui.button(
+        label="✏️ Renombrar",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def btn_renombrar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            RenombrarModal(self.equipo, self.author_id, self)
+        )
+
+    @discord.ui.button(
+        label="🗑️ Borrar equipo",
+        style=discord.ButtonStyle.danger,
+        row=1,
+    )
+    async def btn_borrar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        view = ConfirmarBorrarView(self.equipo, self.author_id)
+        await interaction.response.send_message(
+            f"¿Seguro que quieres borrar el equipo **{self.equipo.nombre}**? "
+            "Esta acción no se puede deshacer.",
+            view=view,
+            ephemeral=True,
+        )
+
 _MAX_POKEMON = 6
 _MAX_SUGERENCIAS = 25
 _PASTE_COOLDOWN_SECONDS = 30
 _paste_cooldowns: dict[int, float] = {}
+_EYE_COOLDOWN_SECONDS = 10
+_eye_cooldowns: dict[int, float] = {}
+_MAX_NOMBRE_EQUIPO = 32
+
+
+def _eye_cooldown_restante(user_id: int) -> int:
+    """Devuelve los segundos restantes de cooldown del botón ojo."""
+    ahora = time.monotonic()
+    ultimo = _eye_cooldowns.get(user_id)
+    if ultimo is None:
+        return 0
+    restante = _EYE_COOLDOWN_SECONDS - (ahora - ultimo)
+    return int(restante) if restante > 0 else 0
+
+
+def _marcar_eye_cooldown(user_id: int) -> None:
+    """Registra el uso del botón ojo para el usuario."""
+    _eye_cooldowns[user_id] = time.monotonic()
 
 
 def _paste_cooldown_restante(user_id: int) -> int:
@@ -536,6 +1038,81 @@ def _embeds_equipo(equipo: equipos.Equipo) -> list[discord.Embed]:
     return embeds
 
 
+class EquipoSelectorView(discord.ui.View):
+    """Menú para elegir un equipo del usuario o crear uno nuevo."""
+
+    def __init__(
+        self,
+        lista: list[equipos.Equipo],
+        author_id: int,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.lista = lista
+        self.author_id = author_id
+        opciones = [
+            discord.SelectOption(
+                label=eq.nombre[:100],
+                value=eq.nombre[:100],
+                description=f"{len(eq.sets)}/{_MAX_POKEMON} Pokémon",
+            )
+            for eq in lista[:25]
+        ]
+        opciones.append(
+            discord.SelectOption(
+                label="➕ Crear equipo nuevo",
+                value="__crear__",
+                description="Crea un equipo vacío con un nombre nuevo",
+            )
+        )
+        self.selector = discord.ui.Select(
+            placeholder="Elige un equipo…",
+            options=opciones,
+            row=0,
+        )
+        self.selector.callback = self._on_select
+        self.add_item(self.selector)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar este menú.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Select):
+                child.disabled = True
+
+    async def _on_select(self, interaction: discord.Interaction) -> None:
+        valor = self.selector.values[0]
+        if valor == "__crear__":
+            await interaction.response.send_modal(
+                CrearEquipoModal(self.author_id)
+            )
+            return
+        actual = await equipos.obtener(self.author_id, valor)
+        if actual is None:
+            await interaction.response.send_message(
+                f"El equipo **{valor}** ya no existe.", ephemeral=True
+            )
+            return
+        if not actual.sets:
+            await interaction.response.send_message(
+                f"El equipo **{actual.nombre}** está vacío. "
+                "Usa `/equipo agregar` para añadir Pokémon.",
+                ephemeral=True,
+            )
+            return
+        embeds = _embeds_equipo(actual)
+        view = EquipoVerView(actual, self.author_id)
+        await interaction.response.edit_message(
+            content=None, embeds=embeds, view=view
+        )
+
+
 def _ya_tiene_item(sets: list[dict[str, Any]], item: str) -> bool:
     """Devuelve True si el equipo ya contiene ese item."""
     clave = _toid(item)
@@ -713,18 +1290,16 @@ class Equipo(commands.Cog):
     @grupo.command(name="ver", description="Muestra un equipo con sus sprites.")
     @app_commands.describe(
         nombre="Nombre del equipo (opcional; sin él se listan tus equipos).",
-        publico="Si es True, la respuesta será visible para todos.",
     )
     @app_commands.autocomplete(nombre=_autocompletar_equipo)
     async def ver(
         self,
         interaction: discord.Interaction,
         nombre: str | None = None,
-        publico: bool = False,
     ) -> None:
         """Lista los equipos del usuario o muestra uno con sus 6 slots."""
         if nombre is None or not nombre.strip():
-            await self._listar_equipos(interaction, publico)
+            await self._listar_equipos(interaction)
             return
         nombre = nombre.strip()
         actual = await equipos.obtener(interaction.user.id, nombre)
@@ -743,17 +1318,20 @@ class Equipo(commands.Cog):
         embeds = _embeds_equipo(actual)
         view = EquipoVerView(actual, interaction.user.id)
         await interaction.response.send_message(
-            embeds=embeds, view=view, ephemeral=not publico
+            embeds=embeds, view=view, ephemeral=True
         )
 
     async def _listar_equipos(
-        self, interaction: discord.Interaction, publico: bool
+        self, interaction: discord.Interaction
     ) -> None:
-        """Lista los equipos del usuario con la cantidad de Pokémon."""
+        """Lista los equipos del usuario con un menú para elegir uno."""
         lista = await equipos.listar(interaction.user.id)
         if not lista:
+            view = EquipoSelectorView([], interaction.user.id)
             await interaction.response.send_message(
-                "No tienes equipos guardados. Crea uno con `/equipo nuevo`.",
+                "No tienes equipos guardados. Elige **➕ Crear equipo nuevo** "
+                "para crear uno.",
+                view=view,
                 ephemeral=True,
             )
             return
@@ -769,10 +1347,11 @@ class Equipo(commands.Cog):
             color=0x3B4CCA,
         )
         embed.set_footer(
-            text="Usa /equipo ver nombre:<equipo> para ver el detalle."
+            text="Elige un equipo en el menú para ver el detalle."
         )
+        view = EquipoSelectorView(lista, interaction.user.id)
         await interaction.response.send_message(
-            embed=embed, ephemeral=not publico
+            embed=embed, view=view, ephemeral=True
         )
 
     @grupo.command(name="exportar", description="Exporta un equipo en formato Showdown.")
