@@ -13,11 +13,93 @@ import meta
 logger = logging.getLogger(__name__)
 
 
+def _barra(pct: float, ancho: int = 8) -> str:
+    """Devuelve una barra ▰▱ de `ancho` caracteres según el porcentaje."""
+    llenos = max(0, min(ancho, round(pct / 100 * ancho)))
+    return "▰" * llenos + "▱" * (ancho - llenos)
+
+
+def _nombre_oficial(diccionario: dict, nombre: str) -> str:
+    """Devuelve el nombre oficial de una entrada de Showdown (fallback al id)."""
+    entrada = diccionario.get(datos.toid(nombre))
+    if isinstance(entrada, dict):
+        oficial = entrada.get("name")
+        if isinstance(oficial, str) and oficial:
+            return oficial
+    return nombre
+
+
 def _formatear_top(items: list[tuple[str, float]]) -> str:
     """Formatea una lista de (nombre, porcentaje) en líneas de texto."""
     if not items:
         return "—"
     return "\n".join(f"• {nombre} — {pct:.1f}%" for nombre, pct in items)
+
+
+def _formatear_items(items: list[tuple[str, float]]) -> str:
+    """Formatea items/habilidades con nombre oficial, barra y % entero."""
+    if not items:
+        return "—"
+    lineas = []
+    for nombre, pct in items:
+        oficial = _nombre_oficial(datos.items, nombre)
+        lineas.append(f"{oficial} {_barra(pct)} {round(pct)}%")
+    return "\n".join(lineas)
+
+
+def _formatear_habilidades(items: list[tuple[str, float]]) -> str:
+    """Formatea habilidades con nombre oficial, barra y % entero."""
+    if not items:
+        return "—"
+    lineas = []
+    for nombre, pct in items:
+        oficial = _nombre_oficial(datos.abilities, nombre)
+        lineas.append(f"{oficial} {_barra(pct)} {round(pct)}%")
+    return "\n".join(lineas)
+
+
+def _formatear_companeros(items: list[tuple[str, float]]) -> str:
+    """Formatea compañeros en una sola línea separados por ' · '."""
+    if not items:
+        return "—"
+    return " · ".join(f"{nombre} ({round(pct)}%)" for nombre, pct in items)
+
+
+def _categoria_corta(cat: str) -> str:
+    """Traduce la categoría de Showdown a Fís/Esp/Est."""
+    return {"Physical": "Fís", "Special": "Esp", "Status": "Est"}.get(cat, cat or "—")
+
+
+def _tabla_movimientos(movimientos: list[tuple[str, float]]) -> str:
+    """Devuelve una tabla en bloque de código con los movimientos."""
+    if not movimientos:
+        return "—"
+    filas: list[tuple[str, str, str, str, str, str]] = []
+    for nombre, pct in movimientos:
+        entrada = datos.moves.get(datos.toid(nombre))
+        if isinstance(entrada, dict):
+            oficial = entrada.get("name") or nombre
+            tipo = str(entrada.get("type", "—"))
+            cat = _categoria_corta(str(entrada.get("category", "")))
+            bp = entrada.get("basePower")
+            pot = str(bp) if isinstance(bp, (int, float)) and bp > 0 else "—"
+            acc = entrada.get("accuracy")
+            prec = str(acc) if isinstance(acc, (int, float)) and acc > 0 else "—"
+        else:
+            oficial, tipo, cat, pot, prec = nombre, "—", "—", "—", "—"
+        filas.append((oficial, tipo, cat, pot, prec, f"{round(pct)}%"))
+
+    encabezado = ("Movimiento", "Tipo", "Cat", "Pot", "Prec", "Uso")
+    anchos = [
+        max(len(encabezado[i]), *(len(f[i]) for f in filas)) for i in range(6)
+    ]
+
+    def _fila(cols: tuple[str, ...]) -> str:
+        return "  ".join(c.ljust(anchos[i]) for i, c in enumerate(cols))
+
+    lineas = [_fila(encabezado), _fila(tuple("-" * a for a in anchos))]
+    lineas.extend(_fila(f) for f in filas)
+    return "```\n" + "\n".join(lineas) + "\n```"
 
 
 def _descripcion_stats(nombre: str) -> str:
@@ -63,31 +145,37 @@ def embed_ficha(f: dict) -> discord.Embed:
 
     embed.add_field(
         name="Habilidades",
-        value=_formatear_top(f["habilidades"]),
+        value=_formatear_habilidades(f["habilidades"]),
         inline=True,
     )
     embed.add_field(
         name="Items",
-        value=_formatear_top(f["items"]),
+        value=_formatear_items(f["items"]),
         inline=True,
     )
 
     movimientos = f.get("movimientos") or []
-    if movimientos:
-        lineas = [datos.linea_movimiento(nombre_mov) for nombre_mov, _ in movimientos]
-        embed.add_field(
-            name="Movimientos",
-            value="\n".join(lineas),
-            inline=False,
-        )
-    else:
-        embed.add_field(name="Movimientos", value="—", inline=False)
+    embed.add_field(
+        name="Movimientos",
+        value=_tabla_movimientos(movimientos),
+        inline=False,
+    )
 
     embed.add_field(
         name="Compañeros",
-        value=_formatear_top(f["companeros"]),
+        value=_formatear_companeros(f["companeros"]),
         inline=False,
     )
+
+    info = meta.meta_info()
+    if info:
+        partes = []
+        if info.get("mes"):
+            partes.append(f"Mes: {info['mes']}")
+        if info.get("rating"):
+            partes.append(f"Rating: {info['rating']}")
+        if partes:
+            embed.set_footer(text=" · ".join(partes))
     return embed
 
 

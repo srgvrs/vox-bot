@@ -29,6 +29,9 @@ _META_MAX_AGE_DAYS = 30
 # (clear/update) para que las referencias existentes sigan siendo válidas.
 meta: dict[str, Any] = {}
 
+# Metadatos del último meta.json descargado (mes, rating, formato).
+_meta_info: dict[str, Any] = {}
+
 
 def _mes_anterior(anio: int, mes: int) -> tuple[int, int]:
     """Devuelve (año, mes) del mes anterior al indicado."""
@@ -303,6 +306,8 @@ async def actualizar_meta() -> Path:
             logger.warning("JSON vacío o inválido en %s", url)
             continue
         await asyncio.to_thread(_escribir_atomico, _META_PATH, pokemon)
+        _meta_info.clear()
+        _meta_info.update({"mes": mes, "rating": rating, "formato": archivo})
         logger.info(
             "meta.json actualizado desde %s (%d Pokémon)", url, len(pokemon)
         )
@@ -320,6 +325,11 @@ def cargar_meta() -> bool:
     meta.clear()
     meta.update(pokemon)
     return True
+
+
+def meta_info() -> dict[str, Any]:
+    """Devuelve los metadatos del último meta.json (mes, rating, formato)."""
+    return dict(_meta_info)
 
 
 def meta_vieja() -> bool:
