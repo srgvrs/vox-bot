@@ -234,6 +234,15 @@ class Settings:
         "CHAT_CHARTS_ENABLED", "true"
     ).lower() in ("1", "true", "yes", "on")
 
+    # Búsqueda web con fetch de páginas (contexto real para el modelo)
+    web_fetch_enabled: bool = os.getenv(
+        "WEB_FETCH_ENABLED", "true"
+    ).lower() in ("1", "true", "yes", "on")
+    web_fetch_max_pages: int = _int("WEB_FETCH_MAX_PAGES", 3)
+    web_fetch_max_chars: int = _int("WEB_FETCH_MAX_CHARS", 2500)
+    web_fetch_timeout_s: int = _int("WEB_FETCH_TIMEOUT_S", 8)
+    web_fetch_cache_minutes: int = _int("WEB_FETCH_CACHE_MINUTES", 15)
+
 
 settings = Settings()
 

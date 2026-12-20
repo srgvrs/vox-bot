@@ -88,6 +88,35 @@ def _channel_allowed(channel_id: int) -> bool:
     return channel_id in settings.chat_channel_ids
 
 
+async def _resolve_reply_context(message: discord.Message) -> str:
+    """Si el mensaje es una respuesta a otro, devuelve un bloque con su texto.
+
+    Se usa para que el modelo tenga contexto cuando el usuario responde a un
+    mensaje previo (típicamente del propio bot).
+    """
+    ref = message.reference
+    if ref is None:
+        return ""
+    target: discord.Message | None = None
+    if isinstance(ref.resolved, discord.Message):
+        target = ref.resolved
+    elif ref.message_id is not None:
+        try:
+            target = await message.channel.fetch_message(ref.message_id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return ""
+    if target is None:
+        return ""
+    content = (target.content or "").strip()
+    if not content:
+        return ""
+    author = target.author.display_name if target.author else "desconocido"
+    # Recorta para no inflar el prompt.
+    if len(content) > 1500:
+        content = content[:1500] + "…"
+    return f"[Mensaje al que respondes — {author}]\n{content}"
+
+
 def _has_video_url(text: str) -> bool:
     for match in _URL_RE.finditer(text):
         url = match.group(0).rstrip(".,;:!?)]}\"'")
@@ -300,6 +329,10 @@ class Chat(commands.Cog):
         text = text.strip()
         if not text:
             return
+
+        reply_context = await _resolve_reply_context(message)
+        if reply_context:
+            text = f"{reply_context}\n\n{text}"
 
         if not store.enabled:
             logger.info(
