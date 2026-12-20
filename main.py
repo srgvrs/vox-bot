@@ -16,6 +16,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+import datos as datos_module
 import meta as meta_module
 from config import settings
 from services.video_cache import video_cache
@@ -49,6 +50,7 @@ class MediaBot(commands.Bot):
         await video_queue.start()
         video_cache.start()
         meta_module.cargar_meta()
+        await datos_module.cargar_datos()
         self._meta_task.start()
         _log_admin_ids()
         await _log_versions()
