@@ -28,6 +28,7 @@ COGS = [
     "cogs.admin",
     "cogs.mensajes",
     "cogs.chat",
+    "cogs.ficha",
 ]
 
 _SHUTDOWN_TIMEOUT_SECONDS = 30
