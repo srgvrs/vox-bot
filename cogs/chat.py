@@ -8,12 +8,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
-from ai.client import AIError, daily_usage
+from ai.client import AIChain, AIError, daily_usage
 from ai.web_search import needs_web_search, search_context, search_results
 from config import settings
 from utils.chat_store import ChatStore
@@ -206,13 +207,24 @@ def _build_messages(
 class Chat(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.session: Any = None
-        self.chain: Any = None
+        self.session: aiohttp.ClientSession | None = None
+        self.chain: AIChain | None = None
+        self._owns_session = False
 
     async def cog_load(self) -> None:
-        # La sesión y la cadena se inicializan en el bot; aquí solo se guardan.
+        # Reutiliza la sesión/cadena del bot si existen; si no, crea las suyas.
         self.session = getattr(self.bot, "http_session", None)
         self.chain = getattr(self.bot, "ai_chain", None)
+        if self.session is None:
+            self.session = aiohttp.ClientSession()
+            self._owns_session = True
+        if self.chain is None:
+            self.chain = AIChain()
+
+    async def cog_unload(self) -> None:
+        if self._owns_session and self.session is not None:
+            await self.session.close()
+            self.session = None
 
     # --- Mención directa --------------------------------------------------
 
@@ -562,7 +574,7 @@ class Chat(commands.Cog):
         )
 
     async def _ask(self, messages: list[dict[str, str]]) -> Any:
-        if self.session is None:
+        if self.session is None or self.chain is None:
             raise AIError("Sesión no inicializada")
         return await asyncio.wait_for(
             self.chain.ask(messages, self.session),
@@ -710,6 +722,11 @@ class Chat(commands.Cog):
             await interaction.response.send_message(
                 "Solo administradores pueden usar este comando.",
                 ephemeral=True,
+            )
+            return
+        if self.chain is None:
+            await interaction.response.send_message(
+                "El chatbot no está inicializado.", ephemeral=True
             )
             return
         status = self.chain.status()
