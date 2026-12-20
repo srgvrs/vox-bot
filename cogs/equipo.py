@@ -120,6 +120,117 @@ def _ya_tiene_pokemon(sets: list[dict[str, Any]], pid: str) -> bool:
     return False
 
 
+# Tabla mínima de debilidades por tipo (atacante -> defensores a los que pega x2).
+# Solo se usa para calcular debilidades comunes del equipo.
+_DEBILIDADES: dict[str, set[str]] = {
+    "normal": set(),
+    "fire": {"grass", "ice", "bug", "steel"},
+    "water": {"fire", "ground", "rock"},
+    "electric": {"water", "flying"},
+    "grass": {"water", "ground", "rock"},
+    "ice": {"grass", "ground", "flying", "dragon"},
+    "fighting": {"normal", "ice", "rock", "dark", "steel"},
+    "poison": {"grass", "fairy"},
+    "ground": {"fire", "electric", "poison", "rock", "steel"},
+    "flying": {"grass", "fighting", "bug"},
+    "psychic": {"fighting", "poison"},
+    "bug": {"grass", "psychic", "dark"},
+    "rock": {"fire", "ice", "flying", "bug"},
+    "ghost": {"psychic", "ghost"},
+    "dragon": {"dragon"},
+    "dark": {"psychic", "ghost"},
+    "steel": {"ice", "rock", "fairy"},
+    "fairy": {"fighting", "dragon", "dark"},
+}
+
+
+def _debilidades_equipo(sets: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Devuelve [(tipo, nº de Pokémon débiles)] ordenado por frecuencia."""
+    conteo: dict[str, int] = {}
+    for set_ in sets:
+        if not isinstance(set_, dict):
+            continue
+        nombre = _nombre_pokemon(set_)
+        entrada = datos.datos_pokemon(nombre)
+        tipos = entrada.get("types") if isinstance(entrada, dict) else None
+        if not isinstance(tipos, list):
+            continue
+        tipos_pk = {str(t).lower() for t in tipos}
+        for atacante, defensores in _DEBILIDADES.items():
+            if tipos_pk & defensores:
+                conteo[atacante] = conteo.get(atacante, 0) + 1
+    return sorted(conteo.items(), key=lambda x: (-x[1], x[0]))
+
+
+def _embed_equipo(equipo: equipos.Equipo) -> discord.Embed:
+    """Construye el embed de un equipo con sus 6 slots y debilidades comunes."""
+    embed = discord.Embed(
+        title=f"Equipo: {equipo.nombre}",
+        description=(
+            f"{len(equipo.sets)}/{_MAX_POKEMON} Pokémon"
+            + (" · ⭐ predeterminado" if equipo.es_default else "")
+        ),
+        color=0x3B4CCA,
+    )
+    for set_ in equipo.sets:
+        if not isinstance(set_, dict):
+            continue
+        nombre = _nombre_pokemon(set_)
+        pid = _toid(nombre)
+        entrada = datos.datos_pokemon(nombre)
+        tipos = entrada.get("types") if isinstance(entrada, dict) else None
+        tipos_txt = (
+            " / ".join(str(t) for t in tipos)
+            if isinstance(tipos, list) and tipos
+            else "—"
+        )
+        item = set_.get("item")
+        item_txt = (
+            datos.nombre_item(item)
+            if isinstance(item, str) and item
+            else "—"
+        )
+        hab = set_.get("ability")
+        hab_txt = (
+            datos.nombre_habilidad(hab)
+            if isinstance(hab, str) and hab
+            else "—"
+        )
+        nat = set_.get("nature")
+        nat_txt = str(nat) if isinstance(nat, str) and nat else "—"
+        movs = set_.get("moves")
+        movs_lista = (
+            [str(m) for m in movs if isinstance(m, str) and m]
+            if isinstance(movs, list)
+            else []
+        )
+        movs_txt = (
+            "\n".join(f"• {m}" for m in movs_lista) if movs_lista else "—"
+        )
+        valor = (
+            f"**Tipos:** {tipos_txt}\n"
+            f"**Item:** {item_txt}\n"
+            f"**Habilidad:** {hab_txt}\n"
+            f"**Naturaleza:** {nat_txt}\n"
+            f"**Movimientos:**\n{movs_txt}"
+        )
+        embed.add_field(
+            name=f"{nombre}",
+            value=valor[:1024],
+            inline=False,
+        )
+        embed.set_thumbnail(url=datos.sprite_url(pid))
+    debilidades = _debilidades_equipo(equipo.sets)
+    if debilidades:
+        deb_txt = " · ".join(f"{tipo} ({n})" for tipo, n in debilidades[:8])
+        embed.add_field(
+            name="Debilidades comunes",
+            value=deb_txt,
+            inline=False,
+        )
+    return embed
+
+
 def _ya_tiene_item(sets: list[dict[str, Any]], item: str) -> bool:
     """Devuelve True si el equipo ya contiene ese item."""
     clave = _toid(item)
@@ -132,6 +243,26 @@ def _ya_tiene_item(sets: list[dict[str, Any]], item: str) -> bool:
         if isinstance(actual, str) and _toid(actual) == clave:
             return True
     return False
+
+
+async def _autocompletar_equipo(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """Sugiere los equipos del usuario que coincidan con el texto escrito."""
+    consulta = current.strip().lower()
+    try:
+        lista = await equipos.listar(interaction.user.id)
+    except Exception:
+        logger.exception("Error listando equipos para autocomplete")
+        return []
+    coincidencias = [
+        e.nombre for e in lista if not consulta or consulta in e.nombre.lower()
+    ]
+    coincidencias.sort(key=str.lower)
+    return [
+        app_commands.Choice(name=nombre[:100], value=nombre[:100])
+        for nombre in coincidencias[:_MAX_SUGERENCIAS]
+    ]
 
 
 async def _autocompletar_pokemon(
@@ -276,75 +407,67 @@ class Equipo(commands.Cog):
 
     @grupo.command(name="ver", description="Muestra un equipo con sus sprites.")
     @app_commands.describe(
-        equipo="Nombre del equipo.",
+        nombre="Nombre del equipo (opcional; sin él se listan tus equipos).",
         publico="Si es True, la respuesta será visible para todos.",
     )
+    @app_commands.autocomplete(nombre=_autocompletar_equipo)
     async def ver(
         self,
         interaction: discord.Interaction,
-        equipo: str,
+        nombre: str | None = None,
         publico: bool = False,
     ) -> None:
-        """Muestra el equipo en un embed con sprites."""
-        equipo = equipo.strip()
-        actual = await equipos.obtener(interaction.user.id, equipo)
+        """Lista los equipos del usuario o muestra uno con sus 6 slots."""
+        if nombre is None or not nombre.strip():
+            await self._listar_equipos(interaction, publico)
+            return
+        nombre = nombre.strip()
+        actual = await equipos.obtener(interaction.user.id, nombre)
         if actual is None:
             await interaction.response.send_message(
-                f"No tienes un equipo llamado **{equipo}**.", ephemeral=True
+                f"No tienes un equipo llamado **{nombre}**.", ephemeral=True
             )
             return
-        embed = discord.Embed(
-            title=f"Equipo: {actual.nombre}",
-            description=(
-                f"{len(actual.sets)}/{_MAX_POKEMON} Pokémon"
-                + (" · ⭐ predeterminado" if actual.es_default else "")
-            ),
-            color=0x3B4CCA,
-        )
         if not actual.sets:
-            embed.add_field(
-                name="Vacío",
-                value="Usa `/equipo agregar` para añadir Pokémon.",
-                inline=False,
+            await interaction.response.send_message(
+                f"El equipo **{actual.nombre}** está vacío. "
+                "Usa `/equipo agregar` para añadir Pokémon.",
+                ephemeral=True,
             )
-        for set_ in actual.sets:
-            if not isinstance(set_, dict):
-                continue
-            nombre = _nombre_pokemon(set_)
-            pid = _toid(nombre)
-            item = set_.get("item")
-            item_txt = (
-                f" @ {datos.nombre_item(item)}"
-                if isinstance(item, str) and item
-                else ""
-            )
-            movs = set_.get("moves")
-            movs_txt = (
-                ", ".join(str(m) for m in movs if isinstance(m, str))
-                if isinstance(movs, list) and movs
-                else "—"
-            )
-            lineas = [f"Movimientos: {movs_txt}"]
-            nat = set_.get("nature")
-            if isinstance(nat, str) and nat:
-                lineas.append(f"Naturaleza: {nat}")
-            evs = set_.get("evs")
-            if isinstance(evs, dict) and evs:
-                etiqueta = "SP" if set_.get("mode") == "champions" else "EV"
-                reparto_txt = " / ".join(
-                    f"{int(v)} {k}" for k, v in evs.items() if isinstance(v, (int, float)) and v > 0
-                )
-                if reparto_txt:
-                    lineas.append(f"{etiqueta}: {reparto_txt}")
-            embed.add_field(
-                name=f"{nombre}{item_txt}",
-                value="\n".join(lineas),
-                inline=False,
-            )
-            embed.set_thumbnail(url=datos.sprite_url(pid))
+            return
+        embed = _embed_equipo(actual)
         view = EquipoVerView(actual, interaction.user.id)
         await interaction.response.send_message(
             embed=embed, view=view, ephemeral=not publico
+        )
+
+    async def _listar_equipos(
+        self, interaction: discord.Interaction, publico: bool
+    ) -> None:
+        """Lista los equipos del usuario con la cantidad de Pokémon."""
+        lista = await equipos.listar(interaction.user.id)
+        if not lista:
+            await interaction.response.send_message(
+                "No tienes equipos guardados. Crea uno con `/equipo nuevo`.",
+                ephemeral=True,
+            )
+            return
+        lineas = []
+        for eq in lista:
+            marca = " ⭐" if eq.es_default else ""
+            lineas.append(
+                f"• **{eq.nombre}**{marca} — {len(eq.sets)}/{_MAX_POKEMON} Pokémon"
+            )
+        embed = discord.Embed(
+            title="Tus equipos",
+            description="\n".join(lineas),
+            color=0x3B4CCA,
+        )
+        embed.set_footer(
+            text="Usa /equipo ver nombre:<equipo> para ver el detalle."
+        )
+        await interaction.response.send_message(
+            embed=embed, ephemeral=not publico
         )
 
     @grupo.command(name="exportar", description="Exporta un equipo en formato Showdown.")
