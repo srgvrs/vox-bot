@@ -110,35 +110,15 @@ from config import settings
         memory.turns.append(_Turn(role="assistant", content=result.text))
         memory.last_used = time.monotonic()
 
-        answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
-        chart_path = None
-        if settings.chat_charts_enabled:
-            answer, spec = extract_chart_spec(answer)
-            if spec is not None:
-                chart_path = await render_chart(spec)
-        chunks = _split_message(answer)
-        if not chunks:
-            chunks = [_EMPTY_ANSWER_MESSAGE]
-        footer = _cost_footer(result)
-        if footer:
-            chunks[-1] = chunks[-1] + footer
-        try:
-            for i, chunk in enumerate(chunks):
-                file = None
-                if chart_path is not None and i == len(chunks) - 1:
-                    file = discord.File(str(chart_path), filename="grafica.png")
-                await message.reply(
-                    chunk,
-                    file=file,
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-        finally:
-            if chart_path is not None:
-                try:
-                    chart_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        await self._send_answer(
+            result,
+            lambda chunk, file: message.reply(
+                chunk,
+                file=file,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
+        )
 
     # --- Comando /preguntar ----------------------------------------------
 
@@ -310,6 +290,33 @@ from config import settings
         memory.turns.append(_Turn(role="assistant", content=result.text))
         memory.last_used = time.monotonic()
 
+        await self._send_answer(
+            result,
+            lambda chunk, file: interaction.followup.send(
+                chunk,
+                file=file,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
+        )
+
+    async def _ask(self, messages: list[dict[str, str]]):
+        if self.session is None:
+            raise AIError("Sesión no inicializada")
+        return await asyncio.wait_for(
+            self.chain.ask(messages, self.session),
+            timeout=settings.ai_timeout_seconds * 2 + 5,
+        )
+
+    async def _send_answer(
+        self,
+        result,
+        send: Callable[[str, discord.File | None], Awaitable[None]],
+    ) -> None:
+        """Envía la respuesta del modelo troceada, con gráfica opcional.
+
+        `send` recibe (texto, archivo) y se encarga de publicarlo (reply o
+        followup). La gráfica se adjunta al último trozo y se borra siempre.
+        """
         answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
         chart_path = None
         if settings.chat_charts_enabled:
@@ -327,25 +334,13 @@ from config import settings
                 file = None
                 if chart_path is not None and i == len(chunks) - 1:
                     file = discord.File(str(chart_path), filename="grafica.png")
-                await interaction.followup.send(
-                    chunk,
-                    file=file,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+                await send(chunk, file)
         finally:
             if chart_path is not None:
                 try:
                     chart_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-
-    async def _ask(self, messages: list[dict[str, str]]):
-        if self.session is None:
-            raise AIError("Sesión no inicializada")
-        return await asyncio.wait_for(
-            self.chain.ask(messages, self.session),
-            timeout=settings.ai_timeout_seconds * 2 + 5,
-        )
 
     @staticmethod
     def _cooldown_remaining(user_id: int) -> int:

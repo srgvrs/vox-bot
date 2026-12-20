@@ -8,64 +8,6 @@ ai/web_search.py
 ai/web_search.py
 ```python
 <<<<<<< SEARCH
-async def fetch_page_text(url: str) -> str:
-    """Busca artículos en Wikipedia en español y devuelve sus resúmenes."""
-    timeout = aiohttp.ClientTimeout(total=_TIMEOUT_S)
-    headers = {"User-Agent": _API_USER_AGENT}
-    params = {
-        "action": "query",
-        "list": "search",
-        "srsearch": query,
-        "srlimit": str(max_results),
-        "format": "json",
-    }
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                _WIKIPEDIA_SEARCH_URL, params=params, headers=headers
-            ) as resp:
-                if resp.status != 200:
-                    return []
-                data = await resp.json()
-            hits = data.get("query", {}).get("search", [])
-            sources: list[_Source] = []
-            for hit in hits:
-                title = hit.get("title") or ""
-                if not title:
-                    continue
-                # Resumen del artículo.
-                summary_url = _WIKIPEDIA_SUMMARY_URL.format(
-                    title=quote(title.replace(" ", "_"))
-                )
-                try:
-                    async with session.get(
-                        summary_url, headers=headers
-                    ) as sresp:
-                        if sresp.status != 200:
-                            continue
-                        sdata = await sresp.json()
-                except Exception:
-                    continue
-                extract = (sdata.get("extract") or "").strip()
-                if len(extract) > 400:
-                    extract = extract[:400] + "…"
-                sources.append(
-                    _Source(
-                        title=title,
-                        body=extract,
-                        href=sdata.get("content_urls", {})
-                        .get("desktop", {})
-                        .get("page", "")
-                        or f"https://es.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}",
-                        source="Wikipedia",
-                    )
-                )
-            return sources
-    except Exception:
-        logger.exception("Wikipedia falló para %r", query)
-        return []
-
-
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 
