@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import datos
+import graficas
 import meta
 
 logger = logging.getLogger(__name__)
@@ -124,26 +125,26 @@ def _tabla_movimientos(
 
 
 def _descripcion_stats(nombre: str) -> str:
-    """Devuelve una línea con los stats base del Pokémon (o cadena vacía)."""
+    """Devuelve una línea con los tipos del Pokémon (o cadena vacía)."""
     entrada = datos.datos_pokemon(nombre)
     if not entrada:
         return ""
-    base = entrada.get("baseStats")
-    if not isinstance(base, dict):
-        return ""
-    partes = [
-        f"HP {base.get('hp', '?')}",
-        f"Atk {base.get('atk', '?')}",
-        f"Def {base.get('def', '?')}",
-        f"SpA {base.get('spa', '?')}",
-        f"SpD {base.get('spd', '?')}",
-        f"Spe {base.get('spe', '?')}",
-    ]
     tipos = entrada.get("types")
-    linea_tipos = ""
     if isinstance(tipos, list) and tipos:
-        linea_tipos = "Tipos: " + " / ".join(str(t) for t in tipos) + "\n"
-    return linea_tipos + "Stats base: " + " · ".join(partes)
+        return "Tipos: " + " / ".join(str(t) for t in tipos)
+    return ""
+
+
+def _archivo_stats(nombre: str) -> discord.File | None:
+    """Genera el PNG de stats base como discord.File (o None si no hay datos)."""
+    entrada = datos.datos_pokemon(nombre)
+    if not entrada:
+        return None
+    base = entrada.get("baseStats")
+    if not isinstance(base, dict) or not base:
+        return None
+    buffer = graficas.grafica_stats(base)
+    return discord.File(buffer, filename="stats.png")
 
 
 def _tabla_movimientos_simples(nombres: list[str]) -> str:
@@ -232,6 +233,10 @@ def embed_ficha(f: dict, pagina_movs: int = 0) -> discord.Embed:
         inline=False,
     )
 
+    base = entrada.get("baseStats") if entrada else None
+    if isinstance(base, dict) and base:
+        embed.set_image(url="attachment://stats.png")
+
     info = meta.meta_info()
     if info:
         partes = []
@@ -290,6 +295,10 @@ def embed_ficha_sin_uso(nombre: str) -> discord.Embed | None:
             value=_tabla_movimientos_simples(sugeridos),
             inline=False,
         )
+
+    base = entrada.get("baseStats")
+    if isinstance(base, dict) and base:
+        embed.set_image(url="attachment://stats.png")
 
     info = meta.meta_info()
     if info:
@@ -382,7 +391,10 @@ class Ficha(commands.Cog):
             if ficha_datos is None:
                 embed_respaldo = embed_ficha_sin_uso(pokemon)
                 if embed_respaldo is not None:
-                    await interaction.followup.send(embed=embed_respaldo)
+                    archivo = _archivo_stats(pokemon)
+                    await interaction.followup.send(
+                        embed=embed_respaldo, file=archivo
+                    )
                     return
                 diag = meta.diagnostico()
                 if not diag.get("ok"):
@@ -401,12 +413,15 @@ class Ficha(commands.Cog):
                 return
 
             embed = embed_ficha(ficha_datos)
+            archivo = _archivo_stats(ficha_datos["nombre"])
             movimientos = ficha_datos.get("movimientos") or []
             if len(movimientos) > _MOVES_POR_PAGINA:
                 view = _MovsView(ficha_datos, interaction.user.id)
-                await interaction.followup.send(embed=embed, view=view)
+                await interaction.followup.send(
+                    embed=embed, view=view, file=archivo
+                )
             else:
-                await interaction.followup.send(embed=embed)
+                await interaction.followup.send(embed=embed, file=archivo)
         except Exception as exc:
             logger.exception("Error en /ficha: %s", exc)
             await interaction.followup.send(
