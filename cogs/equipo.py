@@ -78,7 +78,7 @@ def _ya_tiene_item(sets: list[dict[str, Any]], item: str) -> bool:
     return False
 
 
-def _autocompletar_pokemon(actual: str) -> list[app_commands.Choice[str]]:
+async def _autocompletar_pokemon(actual: str) -> list[app_commands.Choice[str]]:
     """Sugiere Pokémon del pokedex que coincidan con el texto escrito."""
     consulta = _toid(actual)
     if not datos.pokedex:
