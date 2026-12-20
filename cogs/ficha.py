@@ -384,6 +384,21 @@ def _normalizar_naturaleza(texto: str) -> str | None:
     return _NATURAS_ES.get(clave)
 
 
+def _spread_popular(ficha: dict) -> dict[str, int] | None:
+    """Devuelve el spread más usado de la ficha (o None si no hay datos).
+
+    `meta.ficha()` expone `spreads` como lista de (dict_stats, pct).
+    """
+    candidatos = ficha.get("spreads")
+    if isinstance(candidatos, list) and candidatos:
+        primero = candidatos[0]
+        if isinstance(primero, (list, tuple)) and primero:
+            primero = primero[0]
+        if isinstance(primero, dict):
+            return {k: int(v) for k, v in primero.items() if k in _STATS_ORDEN}
+    return None
+
+
 def _parsear_inversion(texto: str) -> dict[str, int]:
     """Parsea '32 spe 32 atk 2 hp' a dict {stat: valor}.
 
@@ -398,133 +413,469 @@ def _parsear_inversion(texto: str) -> dict[str, int]:
     return reparto
 
 
-class CalcModal(discord.ui.Modal, title="Calcular stats"):
-    """Modal para calcular stats finales (clásico o Champions)."""
+_STATS_ORDEN = ("hp", "atk", "def", "spa", "spd", "spe")
+_STATS_ETIQUETA = {
+    "hp": "HP",
+    "atk": "Atk",
+    "def": "Def",
+    "spa": "SpA",
+    "spd": "SpD",
+    "spe": "Spe",
+}
+_NATURAS_ES_INV: dict[str, str] = {
+    "Hardy": "Fuerte",
+    "Lonely": "Solitario",
+    "Brave": "Valiente",
+    "Adamant": "Audaz",
+    "Naughty": "Pícaro",
+    "Bold": "Osado",
+    "Docile": "Dócil",
+    "Relaxed": "Plácido",
+    "Impish": "Agresivo",
+    "Lax": "Descuidado",
+    "Timid": "Miedoso",
+    "Hasty": "Activo",
+    "Serious": "Serio",
+    "Jolly": "Alegre",
+    "Naive": "Ingenuo",
+    "Modest": "Modesto",
+    "Mild": "Afable",
+    "Quiet": "Quedo",
+    "Bashful": "Tímido",
+    "Rash": "Alocado",
+    "Calm": "Sereno",
+    "Gentle": "Amable",
+    "Sassy": "Grosero",
+    "Careful": "Cauto",
+    "Quirky": "Raro",
+}
 
-    naturaleza: discord.ui.TextInput = discord.ui.TextInput(
-        label="Naturaleza",
-        placeholder="Adamant / Audaz / Jolly / Alegre...",
-        required=True,
-    )
-    modo: discord.ui.TextInput = discord.ui.TextInput(
-        label="Modo",
-        placeholder="champions o clasico",
-        default="champions",
-        required=True,
-    )
+
+def _descripcion_naturaleza(nat: str) -> str:
+    """Devuelve '+Atk -SpA' o 'Neutra' para una naturaleza."""
+    efecto = calculos.NATURAS.get(nat)
+    if efecto is None:
+        return "Neutra"
+    sube, baja = efecto
+    return f"+{_STATS_ETIQUETA[sube]} -{_STATS_ETIQUETA[baja]}"
+
+
+def _etiqueta_naturaleza(nat: str) -> str:
+    """Etiqueta del desplegable: 'Audaz (Adamant) +Atk -SpA'."""
+    es = _NATURAS_ES_INV.get(nat, nat)
+    return f"{es} ({nat}) {_descripcion_naturaleza(nat)}"
+
+
+def _tabla_calc(
+    base_stats: dict[str, int],
+    reparto: dict[str, int],
+    finales: dict[str, int],
+    nat: str,
+    es_champions: bool,
+    nivel: int,
+    iv: int,
+) -> str:
+    """Tabla de stats en bloque de código (≤28 chars por línea)."""
+    efecto = calculos.NATURAS.get(nat)
+    sube = efecto[0] if efecto else None
+    baja = efecto[1] if efecto else None
+    col_inv = "SP" if es_champions else "EV"
+    encabezado = f"{'Stat':<5}{'Base':>5}{col_inv:>5}{'IV':>4}{'Fin':>6}"
+    lineas = [encabezado, "-" * len(encabezado)]
+    for k in _STATS_ORDEN:
+        base = int(base_stats.get(k, 0) or 0)
+        inv = int(reparto.get(k, 0))
+        fin = int(finales.get(k, 0) or 0)
+        marca = "+" if k == sube else ("-" if k == baja else " ")
+        etiqueta = f"{_STATS_ETIQUETA[k]}{marca}"
+        lineas.append(
+            f"{etiqueta:<5}{base:>5}{inv:>5}{iv:>4}{fin:>6}"
+        )
+    return "```\n" + "\n".join(lineas) + "\n```"
+
+
+def _calcular_finales(
+    nombre: str,
+    base_stats: dict[str, int],
+    reparto: dict[str, int],
+    nat: str,
+    es_champions: bool,
+    nivel: int,
+    iv: int,
+) -> dict[str, int]:
+    """Calcula los stats finales usando calculos.py."""
+    finales: dict[str, int] = {}
+    for k in _STATS_ORDEN:
+        base = int(base_stats.get(k, 0) or 0)
+        inv = int(reparto.get(k, 0))
+        if es_champions:
+            finales[k] = calculos.stat_champions(base, k, inv, nat, nombre=nombre)
+        else:
+            finales[k] = calculos.stat_clasico(
+                base, k, nivel, nat, ev=inv, iv=iv, nombre=nombre
+            )
+    return finales
+
+
+class NivelIVModal(discord.ui.Modal, title="Nivel e IV"):
+    """Modal pequeño para editar nivel e IV (solo modo clásico)."""
+
     nivel: discord.ui.TextInput = discord.ui.TextInput(
-        label="Nivel (solo clásico)",
-        placeholder="50 o 100",
-        default="50",
-        required=False,
+        label="Nivel (1-100)", placeholder="50", required=True
     )
-    inversion: discord.ui.TextInput = discord.ui.TextInput(
-        label="Inversión",
-        placeholder="32 spe 32 atk 2 hp  (o 252 atk 252 spe 4 hp)",
-        required=False,
+    iv: discord.ui.TextInput = discord.ui.TextInput(
+        label="IV (0-31)", placeholder="31", required=True
     )
 
-    def __init__(
-        self,
-        ficha: dict,
-        author_id: int,
-        view: "FichaView",
-    ) -> None:
+    def __init__(self, view: "CalcView") -> None:
         super().__init__()
-        self.ficha = ficha
-        self.author_id = author_id
         self.view_ref = view
+        self.nivel.default = str(view.nivel)
+        self.iv.default = str(view.iv)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        if interaction.user.id != self.author_id:
+        if interaction.user.id != self.view_ref.author_id:
             await interaction.response.send_message(
                 "Solo quien invocó el comando puede usar este botón.",
                 ephemeral=True,
             )
             return
-
-        nat = _normalizar_naturaleza(self.naturaleza.value)
-        if nat is None:
-            await interaction.response.send_message(
-                f"Naturaleza desconocida: **{self.naturaleza.value}**.",
-                ephemeral=True,
-            )
-            return
-
-        modo = self.modo.value.strip().lower()
-        if modo not in ("champions", "clasico", "clásico"):
-            await interaction.response.send_message(
-                "Modo inválido. Usa `champions` o `clasico`.",
-                ephemeral=True,
-            )
-            return
-        es_champions = modo == "champions"
-
         try:
-            reparto = _parsear_inversion(self.inversion.value or "")
-        except ValueError as exc:
-            await interaction.response.send_message(str(exc), ephemeral=True)
-            return
-
-        if es_champions:
-            error = calculos.validar_sp(reparto)
-        else:
-            error = calculos.validar_evs(reparto)
-        if error:
-            await interaction.response.send_message(error, ephemeral=True)
-            return
-
-        nombre = self.ficha["nombre"]
-        entrada = datos.datos_pokemon(nombre)
-        base_stats = entrada.get("baseStats") if entrada else None
-        if not isinstance(base_stats, dict) or not base_stats:
+            nivel = int(self.nivel.value)
+            iv = int(self.iv.value)
+        except ValueError:
             await interaction.response.send_message(
-                "No hay stats base para este Pokémon.", ephemeral=True
+                "Nivel e IV deben ser números enteros.", ephemeral=True
             )
             return
+        if not 1 <= nivel <= 100:
+            await interaction.response.send_message(
+                "El nivel debe estar entre 1 y 100.", ephemeral=True
+            )
+            return
+        if not 0 <= iv <= 31:
+            await interaction.response.send_message(
+                "El IV debe estar entre 0 y 31.", ephemeral=True
+            )
+            return
+        self.view_ref.nivel = nivel
+        self.view_ref.iv = iv
+        await self.view_ref.refresh(interaction)
 
-        finales: dict[str, int] = {}
-        if es_champions:
-            for k in ("hp", "atk", "def", "spa", "spd", "spe"):
-                base = int(base_stats.get(k, 0) or 0)
-                sp = int(reparto.get(k, 0))
-                finales[k] = calculos.stat_champions(
-                    base, k, sp, nat, nombre=nombre
-                )
-        else:
-            try:
-                nivel = int(self.nivel.value or "50")
-            except ValueError:
-                await interaction.response.send_message(
-                    "Nivel inválido.", ephemeral=True
-                )
-                return
-            if not 1 <= nivel <= 100:
-                await interaction.response.send_message(
-                    "El nivel debe estar entre 1 y 100.", ephemeral=True
-                )
-                return
-            for k in ("hp", "atk", "def", "spa", "spd", "spe"):
-                base = int(base_stats.get(k, 0) or 0)
-                ev = int(reparto.get(k, 0))
-                finales[k] = calculos.stat_clasico(
-                    base, k, nivel, nat, ev=ev, nombre=nombre
-                )
 
-        tabla = calculos.tabla_stats(nombre, base_stats, finales)
+class CalcView(discord.ui.View):
+    """Calculadora interactiva de stats estilo Showdown."""
+
+    def __init__(
+        self,
+        ficha: dict,
+        author_id: int,
+        ficha_view: "FichaView",
+        spread_popular: dict[str, int] | None = None,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.ficha = ficha
+        self.author_id = author_id
+        self.ficha_view = ficha_view
+        self.nombre = ficha["nombre"]
+        self.es_champions = True
+        self.nat = "Hardy"
+        self.nivel = 50
+        self.iv = 31
+        self.reparto: dict[str, int] = {k: 0 for k in _STATS_ORDEN}
+        self.stat_sel = "hp"
+        self.spread_popular = spread_popular
+        self._construir()
+
+    @property
+    def _tope_stat(self) -> int:
+        return calculos.MAX_SP_STAT if self.es_champions else calculos.MAX_EV_STAT
+
+    @property
+    def _tope_total(self) -> int:
+        return calculos.MAX_SP_TOTAL if self.es_champions else calculos.MAX_EV_TOTAL
+
+    @property
+    def _paso(self) -> int:
+        return 1 if self.es_champions else 4
+
+    @property
+    def _paso_grande(self) -> int:
+        return 8 if self.es_champions else 32
+
+    def _total_usado(self) -> int:
+        return sum(self.reparto.values())
+
+    def _base_stats(self) -> dict[str, int] | None:
+        entrada = datos.datos_pokemon(self.nombre)
+        base = entrada.get("baseStats") if entrada else None
+        return base if isinstance(base, dict) and base else None
+
+    def _construir(self) -> None:
+        self.clear_items()
+        opciones_nat = [
+            discord.SelectOption(
+                label=_etiqueta_naturaleza(nat),
+                value=nat,
+                default=(nat == self.nat),
+            )
+            for nat in calculos.NATURAS
+        ]
+        self.sel_nat = discord.ui.Select(
+            placeholder="Naturaleza…",
+            options=opciones_nat,
+            row=0,
+        )
+        self.sel_nat.callback = self._on_nat
+        self.add_item(self.sel_nat)
+
+        opciones_stat = [
+            discord.SelectOption(
+                label=_STATS_ETIQUETA[k],
+                value=k,
+                default=(k == self.stat_sel),
+            )
+            for k in _STATS_ORDEN
+        ]
+        self.sel_stat = discord.ui.Select(
+            placeholder="Stat a editar…",
+            options=opciones_stat,
+            row=1,
+        )
+        self.sel_stat.callback = self._on_stat
+        self.add_item(self.sel_stat)
+
+        self.btn_menos_grande = discord.ui.Button(
+            label=f"-{self._paso_grande}", style=discord.ButtonStyle.danger, row=2
+        )
+        self.btn_menos_grande.callback = lambda i: self._ajustar(i, -self._paso_grande)
+        self.btn_menos = discord.ui.Button(
+            label=f"-{self._paso}", style=discord.ButtonStyle.danger, row=2
+        )
+        self.btn_menos.callback = lambda i: self._ajustar(i, -self._paso)
+        self.btn_mas = discord.ui.Button(
+            label=f"+{self._paso}", style=discord.ButtonStyle.success, row=2
+        )
+        self.btn_mas.callback = lambda i: self._ajustar(i, self._paso)
+        self.btn_mas_grande = discord.ui.Button(
+            label=f"+{self._paso_grande}", style=discord.ButtonStyle.success, row=2
+        )
+        self.btn_mas_grande.callback = lambda i: self._ajustar(i, self._paso_grande)
+        self.btn_max = discord.ui.Button(
+            label="Máx", style=discord.ButtonStyle.primary, row=2
+        )
+        self.btn_max.callback = self._on_max
+        for b in (
+            self.btn_menos_grande,
+            self.btn_menos,
+            self.btn_mas,
+            self.btn_mas_grande,
+            self.btn_max,
+        ):
+            self.add_item(b)
+
+        self.btn_reset = discord.ui.Button(
+            label="Reset", style=discord.ButtonStyle.secondary, row=3
+        )
+        self.btn_reset.callback = self._on_reset
+        self.btn_modo = discord.ui.Button(
+            label=f"Modo: {'Champions' if self.es_champions else 'Clásico'}",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+        )
+        self.btn_modo.callback = self._on_modo
+        self.btn_nivel = discord.ui.Button(
+            label="Nivel / IV",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+            disabled=self.es_champions,
+        )
+        self.btn_nivel.callback = self._on_nivel
+        self.btn_volver = discord.ui.Button(
+            label="Volver a ficha", style=discord.ButtonStyle.secondary, row=3
+        )
+        self.btn_volver.callback = self._on_volver
+        for b in (self.btn_reset, self.btn_modo, self.btn_nivel, self.btn_volver):
+            self.add_item(b)
+
+        if self.spread_popular:
+            self.btn_popular = discord.ui.Button(
+                label="Usar spread popular",
+                style=discord.ButtonStyle.primary,
+                row=4,
+            )
+            self.btn_popular.callback = self._on_popular
+            self.add_item(self.btn_popular)
+
+        self._actualizar_disabled()
+
+    def _actualizar_disabled(self) -> None:
+        actual = self.reparto.get(self.stat_sel, 0)
+        total = self._total_usado()
+        tope_stat = self._tope_stat
+        tope_total = self._tope_total
+        self.btn_menos_grande.disabled = actual <= 0
+        self.btn_menos.disabled = actual <= 0
+        self.btn_mas.disabled = (
+            actual + self._paso > tope_stat or total + self._paso > tope_total
+        )
+        self.btn_mas_grande.disabled = (
+            actual + self._paso_grande > tope_stat
+            or total + self._paso_grande > tope_total
+        )
+        self.btn_max.disabled = actual >= tope_stat or total >= tope_total
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar estos botones.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, (discord.ui.Button, discord.ui.Select)):
+                child.disabled = True
+
+    def _embed(self) -> discord.Embed:
+        base_stats = self._base_stats()
+        entrada = datos.datos_pokemon(self.nombre)
+        tipos = entrada.get("types") if entrada else None
+        tipos_txt = (
+            " / ".join(str(t) for t in tipos)
+            if isinstance(tipos, list) and tipos
+            else "—"
+        )
+        modo_txt = "Champions" if self.es_champions else "Clásico"
+        nat_txt = _NATURAS_ES_INV.get(self.nat, self.nat)
         embed = discord.Embed(
-            title=f"Stats finales: {nombre}",
-            description=(
-                f"Naturaleza: **{nat}** · Modo: **{'Champions' if es_champions else 'Clásico'}**"
-                + ("" if es_champions else f" · Nivel: **{self.nivel.value or '50'}**")
-                + "\n" + tabla
-            ),
+            title=f"{self.nombre} · {tipos_txt} · {modo_txt} · {nat_txt}",
             color=0x3B4CCA,
         )
-        embed.set_thumbnail(url=datos.sprite_url(nombre))
-        await interaction.response.edit_message(
-            embed=embed, attachments=[], view=self.view_ref
+        embed.set_thumbnail(url=datos.sprite_url(self.nombre))
+        if base_stats is None:
+            embed.description = "No hay stats base para este Pokémon."
+            return embed
+        finales = _calcular_finales(
+            self.nombre,
+            base_stats,
+            self.reparto,
+            self.nat,
+            self.es_champions,
+            self.nivel,
+            self.iv,
         )
+        tabla = _tabla_calc(
+            base_stats,
+            self.reparto,
+            finales,
+            self.nat,
+            self.es_champions,
+            self.nivel,
+            self.iv,
+        )
+        usado = self._total_usado()
+        etiqueta_inv = "SP" if self.es_champions else "EV"
+        restante = self._tope_total - usado
+        pie = f"{etiqueta_inv}: {usado}/{self._tope_total} (restante {restante})"
+        if not self.es_champions:
+            pie += f" · Nivel {self.nivel} · IV {self.iv}"
+        else:
+            pie += " · Nivel 50 · IV 31"
+        embed.description = f"{tabla}\n{pie}"
+        return embed
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        self._actualizar_disabled()
+        await interaction.response.edit_message(
+            embed=self._embed(), attachments=[], view=self
+        )
+
+    async def _on_nat(self, interaction: discord.Interaction) -> None:
+        self.nat = self.sel_nat.values[0]
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _on_stat(self, interaction: discord.Interaction) -> None:
+        self.stat_sel = self.sel_stat.values[0]
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _ajustar(self, interaction: discord.Interaction, delta: int) -> None:
+        actual = self.reparto.get(self.stat_sel, 0)
+        nuevo = actual + delta
+        if nuevo < 0:
+            nuevo = 0
+        if nuevo > self._tope_stat:
+            await interaction.response.send_message(
+                f"El máximo por stat es {self._tope_stat}.", ephemeral=True
+            )
+            return
+        total_otros = self._total_usado() - actual
+        if total_otros + nuevo > self._tope_total:
+            await interaction.response.send_message(
+                f"El total no puede superar {self._tope_total}.", ephemeral=True
+            )
+            return
+        self.reparto[self.stat_sel] = nuevo
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _on_max(self, interaction: discord.Interaction) -> None:
+        actual = self.reparto.get(self.stat_sel, 0)
+        total_otros = self._total_usado() - actual
+        disponible = min(self._tope_stat, self._tope_total - total_otros)
+        if disponible <= actual:
+            await interaction.response.send_message(
+                "No queda margen para subir este stat.", ephemeral=True
+            )
+            return
+        self.reparto[self.stat_sel] = disponible
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _on_reset(self, interaction: discord.Interaction) -> None:
+        self.reparto = {k: 0 for k in _STATS_ORDEN}
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _on_modo(self, interaction: discord.Interaction) -> None:
+        self.es_champions = not self.es_champions
+        self.reparto = {k: 0 for k in _STATS_ORDEN}
+        if self.es_champions:
+            self.nivel = 50
+            self.iv = 31
+        self._construir()
+        await self.refresh(interaction)
+
+    async def _on_nivel(self, interaction: discord.Interaction) -> None:
+        if self.es_champions:
+            await interaction.response.send_message(
+                "El nivel y el IV son fijos en modo Champions.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(NivelIVModal(self))
+
+    async def _on_volver(self, interaction: discord.Interaction) -> None:
+        embed = embed_ficha(self.ficha, self.ficha_view.pagina)
+        await interaction.response.edit_message(
+            embed=embed, attachments=[], view=self.ficha_view
+        )
+
+    async def _on_popular(self, interaction: discord.Interaction) -> None:
+        if not self.spread_popular:
+            await interaction.response.send_message(
+                "No hay spread popular disponible.", ephemeral=True
+            )
+            return
+        self.reparto = {k: 0 for k in _STATS_ORDEN}
+        for k, v in self.spread_popular.items():
+            if k in self.reparto:
+                self.reparto[k] = int(v)
+        self._construir()
+        await self.refresh(interaction)
 
 
 class FichaView(discord.ui.View):
@@ -608,8 +959,10 @@ class FichaView(discord.ui.View):
     async def btn_calcular(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        await interaction.response.send_modal(
-            CalcModal(self.ficha, self.author_id, self)
+        spread = _spread_popular(self.ficha)
+        view = CalcView(self.ficha, self.author_id, self, spread_popular=spread)
+        await interaction.response.edit_message(
+            embed=view._embed(), attachments=[], view=view
         )
 
     @discord.ui.button(

@@ -209,7 +209,63 @@ def ficha(nombre: str) -> dict[str, Any] | None:
         "items": _top_porcentajes(entrada.get("Items", {}), 4),
         "movimientos": _top_porcentajes(entrada.get("Moves", {}), 10),
         "companeros": _top_porcentajes(entrada.get("Teammates", {}), 6),
+        "spreads": _top_spreads(entrada.get("Spreads", {}), 1),
     }
+
+
+def _parsear_spread(texto: str) -> dict[str, int] | None:
+    """Parsea un spread de Smogon tipo '252 Atk / 4 Def / 252 Spe' a dict.
+
+    Devuelve claves hp/atk/def/spa/spd/spe. Ignora tokens inválidos.
+    """
+    _mapa = {
+        "hp": "hp",
+        "atk": "atk",
+        "def": "def",
+        "spa": "spa",
+        "spd": "spd",
+        "spe": "spe",
+    }
+    reparto: dict[str, int] = {}
+    for parte in texto.split("/"):
+        tokens = parte.strip().split()
+        if len(tokens) != 2:
+            continue
+        valor_txt, stat_txt = tokens
+        stat = _mapa.get(stat_txt.lower())
+        if stat is None:
+            continue
+        try:
+            reparto[stat] = reparto.get(stat, 0) + int(valor_txt)
+        except ValueError:
+            continue
+    return reparto or None
+
+
+def _top_spreads(datos: dict[str, Any], limite: int) -> list[tuple[dict[str, int], float]]:
+    """Devuelve los N spreads más usados como (dict_stats, porcentaje)."""
+    if not isinstance(datos, dict) or not datos:
+        return []
+    valores: list[tuple[str, float]] = []
+    for nombre, info in datos.items():
+        if isinstance(info, dict):
+            pct = info.get("p")
+            if isinstance(pct, (int, float)):
+                valores.append((nombre, float(pct)))
+        elif isinstance(info, (int, float)):
+            valores.append((nombre, float(info)))
+    if not valores:
+        return []
+    total = sum(v for _, v in valores)
+    if total > 100:
+        valores = [(n, v / total * 100.0) for n, v in valores]
+    valores.sort(key=lambda x: x[1], reverse=True)
+    resultado: list[tuple[dict[str, int], float]] = []
+    for texto, pct in valores[:limite]:
+        reparto = _parsear_spread(texto)
+        if reparto:
+            resultado.append((reparto, pct))
+    return resultado
 
 
 def diagnostico() -> dict[str, Any]:
