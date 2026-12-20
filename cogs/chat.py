@@ -36,26 +36,10 @@ _CHAT_FAILED_MESSAGE = (
     "El chatbot no está disponible en este momento. Intenta más tarde."
 )
 _MAX_MESSAGE_CHARS = 1900  # margen bajo el límite de 2000 de Discord
-_MEMORY_TTL_S = 1800  # 30 min
-_MEMORY_MAX_TURNS = 12
-_MEMORY_MAX_CHANNELS = 200
 _MAX_WEB_CONTEXT_CHARS = 6000  # tope del contexto web inyectado al prompt
 
 # --- Estado en memoria -----------------------------------------------------
 
-@dataclass
-class _Turn:
-    role: str
-    content: str
-
-
-@dataclass
-class _Memory:
-    turns: list[_Turn] = field(default_factory=list)
-    last_used: float = 0.0
-
-
-_memories: dict[tuple[int, int], _Memory] = {}
 _last_ask: dict[int, float] = {}
 _daily_count: dict[str, int] = {}
 
@@ -64,29 +48,6 @@ _daily_count: dict[str, int] = {}
 
 def _today() -> str:
     return time.strftime("%Y-%m-%d", time.gmtime())
-
-
-def _get_memory(channel_id: int, user_id: int) -> _Memory:
-    key = (channel_id, user_id)
-    mem = _memories.get(key)
-    if mem is None:
-        mem = _Memory()
-        _memories[key] = mem
-    mem.last_used = time.monotonic()
-    return mem
-
-
-def _prune_memories() -> None:
-    now = time.monotonic()
-    expired = [
-        k for k, m in _memories.items() if now - m.last_used > _MEMORY_TTL_S
-    ]
-    for k in expired:
-        _memories.pop(k, None)
-    if len(_memories) > _MEMORY_MAX_CHANNELS:
-        ordered = sorted(_memories.items(), key=lambda kv: kv[1].last_used)
-        for k, _ in ordered[: len(_memories) - _MEMORY_MAX_CHANNELS]:
-            _memories.pop(k, None)
 
 
 def _check_daily() -> bool:
@@ -180,7 +141,6 @@ def _format_search_fallback(items: list[dict[str, Any]]) -> str:
 
 
 def _build_messages(
-    memory: _Memory,
     user_text: str,
     web_context: str,
     chart_prompt: bool,
@@ -209,8 +169,6 @@ def _build_messages(
     messages: list[dict[str, str]] = [
         {"role": "system", "content": "\n\n".join(system_parts)}
     ]
-    for turn in memory.turns[-_MEMORY_MAX_TURNS:]:
-        messages.append({"role": turn.role, "content": turn.content})
     messages.append({"role": "user", "content": user_text})
     return messages
 
@@ -288,7 +246,6 @@ class Chat(commands.Cog):
 
         _last_ask[message.author.id] = time.monotonic()
         _bump_daily()
-        _prune_memories()
 
         logger.info(
             "Pregunta (mención) usuario=%s canal=%s: %s",
@@ -297,7 +254,6 @@ class Chat(commands.Cog):
             text,
         )
 
-        memory = _get_memory(message.channel.id, message.author.id)
         web_context = ""
         if needs_web_search(text):
             try:
@@ -315,7 +271,7 @@ class Chat(commands.Cog):
                     text,
                 )
         chart_prompt = settings.chat_charts_enabled and needs_chart(text)
-        messages = _build_messages(memory, text, web_context, chart_prompt)
+        messages = _build_messages(text, web_context, chart_prompt)
         try:
             async with message.channel.typing():
                 result = await self._ask(messages)
@@ -334,7 +290,7 @@ class Chat(commands.Cog):
                         )
                     if web_context:
                         messages = _build_messages(
-                            memory, text, web_context, chart_prompt
+                            text, web_context, chart_prompt
                         )
                         result = await self._ask(messages)
                     else:
@@ -392,10 +348,6 @@ class Chat(commands.Cog):
             result.completion_tokens,
             f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
         )
-
-        memory.turns.append(_Turn(role="user", content=text))
-        memory.turns.append(_Turn(role="assistant", content=result.text))
-        memory.last_used = time.monotonic()
 
         await self._send_answer(
             result,
@@ -473,7 +425,6 @@ class Chat(commands.Cog):
         await interaction.response.defer()
         _last_ask[interaction.user.id] = time.monotonic()
         _bump_daily()
-        _prune_memories()
 
         logger.info(
             "Pregunta (/preguntar) usuario=%s canal=%s: %s",
@@ -482,7 +433,6 @@ class Chat(commands.Cog):
             texto,
         )
 
-        memory = _get_memory(interaction.channel_id, interaction.user.id)
         web_context = ""
         if buscar or needs_web_search(texto):
             try:
@@ -502,7 +452,7 @@ class Chat(commands.Cog):
         chart_prompt = settings.chat_charts_enabled and (
             grafica or needs_chart(texto)
         )
-        messages = _build_messages(memory, texto, web_context, chart_prompt)
+        messages = _build_messages(texto, web_context, chart_prompt)
         try:
             result = await self._ask(messages)
             # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
@@ -520,7 +470,7 @@ class Chat(commands.Cog):
                     )
                 if web_context:
                     messages = _build_messages(
-                        memory, texto, web_context, chart_prompt
+                        texto, web_context, chart_prompt
                     )
                     result = await self._ask(messages)
                 else:
@@ -572,10 +522,6 @@ class Chat(commands.Cog):
             result.completion_tokens,
             f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
         )
-
-        memory.turns.append(_Turn(role="user", content=texto))
-        memory.turns.append(_Turn(role="assistant", content=result.text))
-        memory.last_used = time.monotonic()
 
         await self._send_answer(
             result,
@@ -706,28 +652,14 @@ class Chat(commands.Cog):
 
     @chat_group.command(
         name="limpiar",
-        description="Borra la memoria de conversación de este canal",
+        description="(Obsoleto) El chatbot ya no guarda memoria de conversación",
     )
     async def limpiar(self, interaction: discord.Interaction) -> None:
-        if interaction.channel_id is None:
-            await interaction.response.send_message(
-                "Este comando solo funciona en un canal.", ephemeral=True
-            )
-            return
-        removed = 0
-        for key in list(_memories):
-            if key[0] == interaction.channel_id:
-                _memories.pop(key, None)
-                removed += 1
-        if removed:
-            await interaction.response.send_message(
-                f"Memoria borrada ({removed} conversación(es)).",
-                ephemeral=True,
-            )
-        else:
-            await interaction.response.send_message(
-                "No había memoria que borrar en este canal.", ephemeral=True
-            )
+        await interaction.response.send_message(
+            "El chatbot ya no guarda memoria de conversación: cada mensaje "
+            "se responde de forma independiente.",
+            ephemeral=True,
+        )
 
     @app_commands.command(
         name="fecha",
