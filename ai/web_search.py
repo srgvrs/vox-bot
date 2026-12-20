@@ -1,13 +1,3 @@
-
-ai/web_search.py
-
-ai/web_search.py
-
-ai/web_search.py
-
-ai/web_search.py
-```python
-<<<<<<< SEARCH
 async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
 

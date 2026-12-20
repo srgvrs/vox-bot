@@ -1,10 +1,3 @@
-
-#cogs/chats.py
-from config import settings
-
-#cogs/chat.py
-```python
-<<<<<<< SEARCH
         memory = _get_memory(interaction.channel_id, interaction.user.id)
         web_context = ""
         if buscar or needs_web_search(texto):
