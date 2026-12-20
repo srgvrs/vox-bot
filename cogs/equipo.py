@@ -216,6 +216,17 @@ _RESISTENCIAS: dict[str, set[str]] = {
 }
 
 
+def _multiplicador_tipo(atacante: str, tipos_pk: list[str]) -> float:
+    """Devuelve el multiplicador de daño de un tipo atacante contra los tipos dados."""
+    mult = 1.0
+    for t in tipos_pk:
+        if t in _DEBILIDADES.get(atacante, set()):
+            mult *= 2
+        elif t in _RESISTENCIAS.get(atacante, set()):
+            mult *= 0.5
+    return mult
+
+
 def _debilidades_equipo(
     sets: list[dict[str, Any]],
 ) -> tuple[list[tuple[str, int, int]], list[str]]:
@@ -239,16 +250,8 @@ def _debilidades_equipo(
         if not isinstance(tipos, list) or not tipos:
             continue
         tipos_pk = [str(t).lower() for t in tipos]
-        tipos_set = set(tipos_pk)
         for atacante in _DEBILIDADES:
-            # Multiplicador: 2 por cada tipo débil, 0.5 por cada resistente,
-            # 0 por inmune.
-            mult = 1.0
-            for t in tipos_pk:
-                if t in _DEBILIDADES.get(atacante, set()):
-                    mult *= 2
-                elif t in _RESISTENCIAS.get(atacante, set()):
-                    mult *= 0.5
+            mult = _multiplicador_tipo(atacante, tipos_pk)
             if mult >= 2:
                 debiles[atacante] = debiles.get(atacante, 0) + 1
                 if mult >= 4 and nombre not in x4:
@@ -262,6 +265,55 @@ def _debilidades_equipo(
             balance.append((tipo, n_deb, n_res))
     balance.sort(key=lambda x: (-(x[1] - x[2]), -x[1], x[0]))
     return balance[:6], x4
+
+
+# Habilidades que otorgan inmunidad a un tipo (id de habilidad -> tipo).
+_INMUNIDADES_HABILIDAD: dict[str, str] = {
+    "levitate": "ground",
+    "flashfire": "fire",
+    "waterabsorb": "water",
+    "stormdrain": "water",
+    "dryskin": "water",
+    "voltabsorb": "electric",
+    "lightningrod": "electric",
+    "motordrive": "electric",
+    "sapsipper": "grass",
+    "eartheater": "ground",
+}
+
+
+def _debilidades_pokemon(
+    set_: dict[str, Any],
+) -> tuple[list[str], list[str], list[str]] | None:
+    """Calcula debilidades e inmunidades individuales de un Pokémon.
+
+    Devuelve (x4, x2, inmunes) con ids de tipo en inglés, o None si el
+    Pokémon no está en el pokedex.
+    """
+    nombre = _nombre_pokemon(set_)
+    entrada = datos.datos_pokemon(nombre)
+    tipos = entrada.get("types") if isinstance(entrada, dict) else None
+    if not isinstance(tipos, list) or not tipos:
+        return None
+    tipos_pk = [str(t).lower() for t in tipos]
+    hab = set_.get("ability")
+    hab_id = _toid(hab) if isinstance(hab, str) and hab.strip() else ""
+    tipo_inmune_hab = _INMUNIDADES_HABILIDAD.get(hab_id) if hab_id else None
+
+    x4: list[str] = []
+    x2: list[str] = []
+    inmunes: list[str] = []
+    for atacante in _DEBILIDADES:
+        mult = _multiplicador_tipo(atacante, tipos_pk)
+        if mult >= 4:
+            x4.append(atacante)
+        elif mult >= 2:
+            x2.append(atacante)
+        elif mult == 0:
+            inmunes.append(atacante)
+        elif tipo_inmune_hab == atacante:
+            inmunes.append(atacante)
+    return x4, x2, inmunes
 
 
 _MAX_EMBEDS = 10
@@ -372,6 +424,34 @@ def _embed_pokemon(set_: dict[str, Any]) -> discord.Embed:
         )
     else:
         embed.add_field(name="Movimientos", value="—", inline=False)
+
+    debilidades = _debilidades_pokemon(set_)
+    if debilidades is not None:
+        x4, x2, inmunes = debilidades
+        lineas: list[str] = []
+        if x4 or x2:
+            partes: list[str] = []
+            if x4:
+                partes.append(
+                    "x4 " + ", ".join(datos.nombre_tipo(t) for t in x4)
+                )
+            if x2:
+                partes.append(
+                    "x2 " + ", ".join(datos.nombre_tipo(t) for t in x2)
+                )
+            lineas.append("⚠️ Débil: " + " · ".join(partes))
+        else:
+            lineas.append("Sin debilidades")
+        if inmunes:
+            lineas.append(
+                "🛡️ Inmune: "
+                + ", ".join(datos.nombre_tipo(t) for t in inmunes)
+            )
+        embed.add_field(
+            name="\u200b",
+            value="\n".join(lineas),
+            inline=False,
+        )
     return embed
 
 
@@ -408,22 +488,47 @@ def _embed_cabecera(
     return embed
 
 
+def _chars_embed(embed: discord.Embed) -> int:
+    """Cuenta los caracteres visibles de un embed (título, descripción, campos)."""
+    total = len(embed.title or "") + len(embed.description or "")
+    for field in embed.fields:
+        total += len(field.name) + len(field.value)
+    return total
+
+
+def _acortar_debilidades(embed: discord.Embed) -> bool:
+    """Acorta el campo de debilidades del embed si existe. Devuelve True si cambió."""
+    for field in embed.fields:
+        if field.value.startswith(("⚠️ Débil:", "Sin debilidades")):
+            lineas = field.value.split("\n")
+            if len(lineas) > 1:
+                # Quitar primero la línea de inmunidades.
+                field.value = lineas[0]
+                return True
+            if " · " in lineas[0]:
+                # Quitar la parte x2, dejar solo x4.
+                field.value = lineas[0].split(" · ")[0]
+                return True
+            if lineas[0].startswith("⚠️ Débil:"):
+                field.value = "Sin debilidades"
+                return True
+    return False
+
+
 def _embeds_equipo(equipo: equipos.Equipo) -> list[discord.Embed]:
     """Construye la lista de embeds del equipo respetando los límites."""
     balance, x4 = _debilidades_equipo(equipo.sets)
     embeds: list[discord.Embed] = [_embed_cabecera(equipo, balance, x4)]
-    total_chars = len(embeds[0].title or "") + len(embeds[0].description or "")
-    for field in embeds[0].fields:
-        total_chars += len(field.name) + len(field.value)
+    total_chars = _chars_embed(embeds[0])
     for set_ in equipo.sets:
         if not isinstance(set_, dict):
             continue
         if len(embeds) >= _MAX_EMBEDS:
             break
         emb = _embed_pokemon(set_)
-        emb_chars = len(emb.title or "") + len(emb.description or "")
-        for field in emb.fields:
-            emb_chars += len(field.name) + len(field.value)
+        emb_chars = _chars_embed(emb)
+        while total_chars + emb_chars > _MAX_CHARS_TOTAL and _acortar_debilidades(emb):
+            emb_chars = _chars_embed(emb)
         if total_chars + emb_chars > _MAX_CHARS_TOTAL:
             break
         embeds.append(emb)
