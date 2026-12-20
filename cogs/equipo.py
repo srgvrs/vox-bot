@@ -171,10 +171,6 @@ class Equipo(commands.Cog):
         description="Gestiona tus equipos Pokémon.",
     )
 
-    async def cog_load(self) -> None:
-        """Registra el grupo `/equipo` en el árbol de comandos del bot."""
-        self.bot.tree.add_command(self.grupo)
-
     @grupo.command(name="nuevo", description="Crea un equipo vacío.")
     @app_commands.describe(nombre="Nombre del nuevo equipo.")
     async def nuevo(

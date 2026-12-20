@@ -50,8 +50,10 @@ class MediaBot(commands.Bot):
             try:
                 await self.load_extension(cog)
             except Exception:
-                logging.exception("Fallo al cargar el cog %s", cog)
-                raise
+                logging.exception(
+                    "Fallo al cargar el cog %s; se continúa con los demás.", cog
+                )
+                continue
             logging.info("cog cargado: %s", cog)
         await video_queue.start()
         video_cache.start()
