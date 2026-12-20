@@ -1275,7 +1275,7 @@ class EditorSetView(discord.ui.View):
 
     async def _on_volver(self, interaction: discord.Interaction) -> None:
         if self.origen == "equipo" and self.equipo_nombre is not None:
-            from cogs.equipo import EquipoVerView, embed_equipo
+            from cogs.equipo import EquipoVerView
 
             actual = await equipos.obtener(self.author_id, self.equipo_nombre)
             if actual is None:
@@ -1283,10 +1283,13 @@ class EditorSetView(discord.ui.View):
                     "El equipo ya no existe.", ephemeral=True
                 )
                 return
-            embed = embed_equipo(actual)
-            view = EquipoVerView(actual, self.author_id)
+            pagina = self.slot_index if self.slot_index is not None else 0
+            view = EquipoVerView(actual, self.author_id, pagina=pagina)
             await interaction.response.edit_message(
-                embed=embed, attachments=[], view=view
+                content=None,
+                embeds=view.embeds_actuales(),
+                attachments=[],
+                view=view,
             )
             return
         embed = embed_ficha(self.calc.ficha, self.calc.ficha_view.pagina)

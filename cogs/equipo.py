@@ -191,9 +191,10 @@ class RenombrarModal(discord.ui.Modal, title="Renombrar equipo"):
             )
             return
         self.equipo.nombre = nuevo
-        embeds = _embeds_equipo(self.equipo)
         try:
-            await interaction.response.edit_message(embeds=embeds, view=self.view_ref)
+            await interaction.response.edit_message(
+                embeds=self.view_ref.embeds_actuales(), view=self.view_ref
+            )
         except discord.HTTPException:
             await interaction.response.send_message(
                 f"Equipo renombrado a **{nuevo}**.", ephemeral=True
@@ -384,15 +385,38 @@ class _BotonRevocar(discord.ui.Button):
 
 
 class EquipoVerView(discord.ui.View):
-    """Vista del embed de /equipo ver con botones de gestión."""
+    """Vista del embed de /equipo ver con botones de gestión y paginación."""
 
-    def __init__(self, equipo: equipos.Equipo, author_id: int) -> None:
+    def __init__(
+        self,
+        equipo: equipos.Equipo,
+        author_id: int,
+        pagina: int = 0,
+    ) -> None:
         super().__init__(timeout=180)
         self.equipo = equipo
         self.author_id = author_id
         self.mensaje_publico: discord.Message | None = None
+        self.pagina = max(0, min(pagina, max(0, len(equipo.sets) - 1)))
         if not any(_set_vacio(s) for s in equipo.sets if isinstance(s, dict)):
             self.btn_completar.disabled = True
+        self._actualizar_pagina()
+
+    def _actualizar_pagina(self) -> None:
+        """Habilita/deshabilita las flechas según la página actual."""
+        total = len(self.equipo.sets)
+        self.btn_prev.disabled = self.pagina <= 0
+        self.btn_next.disabled = self.pagina >= total - 1
+
+    def embeds_actuales(self) -> list[discord.Embed]:
+        """Devuelve los embeds de la página actual (cabecera + Pokémon)."""
+        balance, x4 = _debilidades_equipo(self.equipo.sets)
+        embeds: list[discord.Embed] = [_embed_cabecera(self.equipo, balance, x4)]
+        if 0 <= self.pagina < len(self.equipo.sets):
+            set_ = self.equipo.sets[self.pagina]
+            if isinstance(set_, dict):
+                embeds.append(_embed_pokemon(set_))
+        return embeds
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -463,11 +487,43 @@ class EquipoVerView(discord.ui.View):
             return
         self.equipo.sets = nuevos_sets
         button.disabled = True
-        embeds = _embeds_equipo(self.equipo)
-        await interaction.response.edit_message(embeds=embeds, view=self)
+        self._actualizar_pagina()
+        await interaction.response.edit_message(
+            embeds=self.embeds_actuales(), view=self
+        )
         await interaction.followup.send(
             f"Se completaron {cambiados} set(s) con el set popular.",
             ephemeral=True,
+        )
+
+    @discord.ui.button(
+        label="◀",
+        style=discord.ButtonStyle.secondary,
+        row=2,
+    )
+    async def btn_prev(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.pagina > 0:
+            self.pagina -= 1
+        self._actualizar_pagina()
+        await interaction.response.edit_message(
+            embeds=self.embeds_actuales(), view=self
+        )
+
+    @discord.ui.button(
+        label="▶",
+        style=discord.ButtonStyle.secondary,
+        row=2,
+    )
+    async def btn_next(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        if self.pagina < len(self.equipo.sets) - 1:
+            self.pagina += 1
+        self._actualizar_pagina()
+        await interaction.response.edit_message(
+            embeds=self.embeds_actuales(), view=self
         )
 
     @discord.ui.button(
@@ -1038,6 +1094,218 @@ def _embeds_equipo(equipo: equipos.Equipo) -> list[discord.Embed]:
     return embeds
 
 
+class AgregarOtroModal(discord.ui.Modal, title="Agregar otro Pokémon"):
+    """Modal para añadir otro Pokémon al mismo equipo."""
+
+    def __init__(
+        self,
+        equipo_nombre: str,
+        author_id: int,
+        view: "AgregarConfirmView",
+    ) -> None:
+        super().__init__()
+        self.equipo_nombre = equipo_nombre
+        self.author_id = author_id
+        self.view_ref = view
+        self.pokemon_input = discord.ui.TextInput(
+            label="Nombre del Pokémon",
+            placeholder="Ej. Great Tusk",
+            required=True,
+            max_length=64,
+        )
+        self.add_item(self.pokemon_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        texto = self.pokemon_input.value.strip()
+        pid = _buscar_pokemon(texto)
+        if pid is None:
+            await interaction.response.send_message(
+                f"No conozco al Pokémon **{texto}**.", ephemeral=True
+            )
+            return
+        actual = await equipos.obtener(self.author_id, self.equipo_nombre)
+        if actual is None:
+            await interaction.response.send_message(
+                f"El equipo **{self.equipo_nombre}** ya no existe.",
+                ephemeral=True,
+            )
+            return
+        if len(actual.sets) >= _MAX_POKEMON:
+            await interaction.response.send_message(
+                f"El equipo ya tiene {_MAX_POKEMON} Pokémon.", ephemeral=True
+            )
+            return
+        if _ya_tiene_pokemon(actual.sets, pid):
+            await interaction.response.send_message(
+                f"**{_nombre_visible_pokemon(pid)}** ya está en el equipo.",
+                ephemeral=True,
+            )
+            return
+        nuevo_set: dict[str, Any] = {
+            "pokemon": _nombre_visible_pokemon(pid),
+        }
+        equipos.aplicar_set_por_defecto(nuevo_set)
+        sets = [*actual.sets, nuevo_set]
+        try:
+            await equipos.guardar(self.author_id, self.equipo_nombre, sets)
+        except Exception:
+            logger.exception("Error guardando equipo")
+            await interaction.response.send_message(
+                "No se pudo guardar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        actual.sets = sets
+        self.view_ref.equipo = actual
+        self.view_ref.pagina = len(sets) - 1
+        self.view_ref.actualizar_botones()
+        await interaction.response.edit_message(
+            content=self.view_ref.texto_confirmacion(),
+            view=self.view_ref,
+        )
+
+
+class AgregarConfirmView(discord.ui.View):
+    """Vista de confirmación tras /equipo agregar con acciones rápidas."""
+
+    def __init__(
+        self,
+        equipo: equipos.Equipo,
+        author_id: int,
+        pagina: int,
+    ) -> None:
+        super().__init__(timeout=180)
+        self.equipo = equipo
+        self.author_id = author_id
+        self.pagina = pagina
+        if len(equipo.sets) >= _MAX_POKEMON:
+            self.btn_agregar_otro.disabled = True
+            self.btn_agregar_otro.label = "➕ Agregar otro (equipo lleno)"
+
+    def texto_confirmacion(self) -> str:
+        """Devuelve el texto de confirmación con item · habilidad del último set."""
+        if not self.equipo.sets:
+            return f"Equipo **{self.equipo.nombre}** actualizado."
+        set_ = self.equipo.sets[-1]
+        nombre = _nombre_pokemon(set_) if isinstance(set_, dict) else "?"
+        item = set_.get("item") if isinstance(set_, dict) else None
+        hab = set_.get("ability") if isinstance(set_, dict) else None
+        item_txt = (
+            datos.nombre_item(item)
+            if isinstance(item, str) and item.strip()
+            else "—"
+        )
+        hab_txt = (
+            datos.nombre_habilidad(hab)
+            if isinstance(hab, str) and hab.strip()
+            else "—"
+        )
+        return (
+            f"**{nombre}** añadido a **{self.equipo.nombre}** "
+            f"({len(self.equipo.sets)}/{_MAX_POKEMON}).\n"
+            f"{item_txt} · {hab_txt}"
+        )
+
+    def actualizar_botones(self) -> None:
+        """Actualiza el estado de los botones tras añadir otro Pokémon."""
+        if len(self.equipo.sets) >= _MAX_POKEMON:
+            self.btn_agregar_otro.disabled = True
+            self.btn_agregar_otro.label = "➕ Agregar otro (equipo lleno)"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede usar estos botones.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    @discord.ui.button(
+        label="📋 Ver equipo",
+        style=discord.ButtonStyle.primary,
+        row=0,
+    )
+    async def btn_ver(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        view = EquipoVerView(self.equipo, self.author_id, pagina=self.pagina)
+        await interaction.response.edit_message(
+            content=None, embeds=view.embeds_actuales(), view=view
+        )
+
+    @discord.ui.button(
+        label="✏️ Editar este Pokémon",
+        style=discord.ButtonStyle.secondary,
+        row=0,
+    )
+    async def btn_editar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        from cogs.ficha import EditorSetView, FichaView
+
+        if not self.equipo.sets:
+            await interaction.response.send_message(
+                "El equipo está vacío.", ephemeral=True
+            )
+            return
+        set_ = self.equipo.sets[-1]
+        if not isinstance(set_, dict):
+            await interaction.response.send_message(
+                "No se pudo abrir el editor.", ephemeral=True
+            )
+            return
+        nombre = _nombre_pokemon(set_)
+        ficha_datos = meta.ficha(nombre)
+        if ficha_datos is None:
+            await interaction.response.send_message(
+                f"No hay datos de meta para **{nombre}**.", ephemeral=True
+            )
+            return
+        ficha_view = FichaView(ficha_datos, self.author_id)
+        calc = CalcView(ficha_datos, self.author_id, ficha_view)
+        calc.habilidad_editada = str(set_.get("ability") or "")
+        calc.item_editado = str(set_.get("item") or "")
+        calc.movimientos_editados = list(set_.get("moves") or [])
+        calc.nat = str(set_.get("nature") or "Hardy")
+        calc.es_champions = set_.get("mode", "champions") == "champions"
+        calc.nivel = int(set_.get("level") or 50)
+        ivs = set_.get("ivs") or {}
+        if isinstance(ivs, dict) and "all" in ivs:
+            calc.iv = int(ivs["all"])
+        evs = set_.get("evs") or {}
+        if isinstance(evs, dict):
+            for k, v in evs.items():
+                if k in calc.reparto:
+                    calc.reparto[k] = int(v)
+        editor = EditorSetView(
+            calc,
+            origen="equipo",
+            equipo_nombre=self.equipo.nombre,
+            slot_index=len(self.equipo.sets) - 1,
+        )
+        await interaction.response.edit_message(
+            content=None, embed=editor._embed(), attachments=[], view=editor
+        )
+
+    @discord.ui.button(
+        label="➕ Agregar otro",
+        style=discord.ButtonStyle.success,
+        row=0,
+    )
+    async def btn_agregar_otro(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        await interaction.response.send_modal(
+            AgregarOtroModal(self.equipo.nombre, self.author_id, self)
+        )
+
+
 class EquipoSelectorView(discord.ui.View):
     """Menú para elegir un equipo del usuario o crear uno nuevo."""
 
@@ -1106,10 +1374,9 @@ class EquipoSelectorView(discord.ui.View):
                 ephemeral=True,
             )
             return
-        embeds = _embeds_equipo(actual)
         view = EquipoVerView(actual, self.author_id)
         await interaction.response.edit_message(
-            content=None, embeds=embeds, view=view
+            content=None, embeds=view.embeds_actuales(), view=view
         )
 
 
@@ -1281,10 +1548,10 @@ class Equipo(commands.Cog):
                 "No se pudo guardar el equipo. Inténtalo de nuevo.", ephemeral=True
             )
             return
+        actual.sets = sets
+        view = AgregarConfirmView(actual, interaction.user.id, len(sets) - 1)
         await interaction.response.send_message(
-            f"**{_nombre_visible_pokemon(pid)}** añadido a **{equipo}** "
-            f"({len(sets)}/{_MAX_POKEMON}).",
-            ephemeral=True,
+            view.texto_confirmacion(), view=view, ephemeral=True
         )
 
     @grupo.command(name="ver", description="Muestra un equipo con sus sprites.")
@@ -1315,10 +1582,9 @@ class Equipo(commands.Cog):
                 ephemeral=True,
             )
             return
-        embeds = _embeds_equipo(actual)
         view = EquipoVerView(actual, interaction.user.id)
         await interaction.response.send_message(
-            embeds=embeds, view=view, ephemeral=True
+            embeds=view.embeds_actuales(), view=view, ephemeral=True
         )
 
     async def _listar_equipos(
