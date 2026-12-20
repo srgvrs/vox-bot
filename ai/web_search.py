@@ -99,11 +99,97 @@ _WEB_SEARCH_KEYWORDS = (
     "2026",
 )
 
+# Frases que piden explícitamente una búsqueda en internet.
+_WEB_SEARCH_INTENT_PHRASES = (
+    "realiza una búsqueda",
+    "realiza una busqueda",
+    "realizar una búsqueda",
+    "realizar una busqueda",
+    "haz una búsqueda",
+    "haz una busqueda",
+    "hacer una búsqueda",
+    "hacer una busqueda",
+    "hazme una búsqueda",
+    "hazme una busqueda",
+    "búscame",
+    "buscame",
+    "busca en internet",
+    "busca en la web",
+    "busca en google",
+    "busca en línea",
+    "busca en linea",
+    "checa en internet",
+    "checa en la web",
+    "checa en google",
+    "checa en línea",
+    "checa en linea",
+    "revisa en internet",
+    "revisa en la web",
+    "revisa en google",
+    "investiga en internet",
+    "investiga en la web",
+    "investiga en google",
+    "consulta en internet",
+    "consulta en la web",
+    "consulta en google",
+    "busca información",
+    "busca informacion",
+    "busca info",
+    "search the web",
+    "search online",
+    "google this",
+    "look it up",
+    "look this up",
+)
+
+# Dominios de tecnología / open source que se prefieren al ordenar resultados.
+_TECH_DOMAINS = (
+    "github.com",
+    "gitlab.com",
+    "mit.edu",
+    "arxiv.org",
+    "stackoverflow.com",
+    "stackexchange.com",
+    "developer.mozilla.org",
+    "docs.python.org",
+    "pypi.org",
+    "npmjs.com",
+    "readthedocs.io",
+    "wikipedia.org",
+    "huggingface.co",
+    "openai.com",
+    "anthropic.com",
+    "kernel.org",
+    "apache.org",
+    "mozilla.org",
+    "w3.org",
+    "ietf.org",
+)
+
 
 def needs_web_search(text: str) -> bool:
-    """Heurística: True si la consulta parece requerir datos actuales de la web."""
+    """Heurística: True si la consulta parece requerir datos actuales de la web.
+
+    Detecta dos casos:
+    - Palabras clave de actualidad (noticias, precios, clima, fechas, ...).
+    - Frases que piden explícitamente buscar en internet ("realiza una
+      búsqueda", "checa en internet", "búscame", ...).
+    """
     lowered = text.lower()
-    return any(kw in lowered for kw in _WEB_SEARCH_KEYWORDS)
+    if any(kw in lowered for kw in _WEB_SEARCH_KEYWORDS):
+        return True
+    return any(phrase in lowered for phrase in _WEB_SEARCH_INTENT_PHRASES)
+
+
+def _is_tech_domain(url: str) -> bool:
+    """True si la URL pertenece a un dominio de tecnología / open source."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in _TECH_DOMAINS)
 
 
 async def search_results(
@@ -161,6 +247,10 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     items = await search_results(query, max_results)
     if not items:
         return ""
+
+    # Preferir dominios de tecnología / open source (GitHub, MIT, arXiv, ...)
+    # manteniendo el orden original de DDG dentro de cada grupo.
+    items = sorted(items, key=lambda it: 0 if _is_tech_domain(it["href"]) else 1)
 
     # Fetch en paralelo de las primeras N páginas (si está habilitado).
     # Se prefieren URLs de artículo (con ruta) sobre portadas ("/").
