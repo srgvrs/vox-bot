@@ -99,7 +99,13 @@ def _tabla_movimientos(
             bp = entrada.get("basePower")
             pot = str(bp) if isinstance(bp, (int, float)) and bp > 0 else "—"
             acc = entrada.get("accuracy")
-            prec = str(acc) if isinstance(acc, (int, float)) and acc > 0 else "—"
+            prec = (
+                str(acc)
+                if isinstance(acc, (int, float))
+                and not isinstance(acc, bool)
+                and acc > 0
+                else "—"
+            )
         else:
             oficial, tipo, cat, pot, prec = nombre, "—", "—", "—", "—"
         filas.append((oficial, tipo, cat, pot, prec, f"{round(pct)}%"))
@@ -154,7 +160,13 @@ def _tabla_movimientos_simples(nombres: list[str]) -> str:
             bp = entrada.get("basePower")
             pot = str(bp) if isinstance(bp, (int, float)) and bp > 0 else "—"
             acc = entrada.get("accuracy")
-            prec = str(acc) if isinstance(acc, (int, float)) and acc > 0 else "—"
+            prec = (
+                str(acc)
+                if isinstance(acc, (int, float))
+                and not isinstance(acc, bool)
+                and acc > 0
+                else "—"
+            )
         else:
             oficial, tipo, cat, pot, prec = nombre, "—", "—", "—", "—"
         filas.append((oficial, tipo, cat, pot, prec))

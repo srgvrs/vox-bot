@@ -207,7 +207,7 @@ def ficha(nombre: str) -> dict[str, Any] | None:
         "nombre": clave,
         "habilidades": _top_porcentajes(entrada.get("Abilities", {}), 4),
         "items": _top_porcentajes(entrada.get("Items", {}), 4),
-        "movimientos": _top_porcentajes(entrada.get("Moves", {}), 6),
+        "movimientos": _top_porcentajes(entrada.get("Moves", {}), 10),
         "companeros": _top_porcentajes(entrada.get("Teammates", {}), 6),
     }
 
