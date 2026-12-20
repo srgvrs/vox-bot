@@ -95,10 +95,27 @@ _FRESH_KEYWORDS = (
 )
 
 
+# Meses en español para detectar preguntas con fecha ("diciembre 2026").
+_MONTHS = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "setiembre", "octubre",
+    "noviembre", "diciembre",
+)
+_MONTH_YEAR_RE = re.compile(
+    r"\b(" + "|".join(_MONTHS) + r")\s+(?:de\s+)?(20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
 def needs_web_search(text: str) -> bool:
     """Heurística: True si el texto parece requerir información actual."""
     lowered = text.lower()
-    return any(kw in lowered for kw in _FRESH_KEYWORDS)
+    if any(kw in lowered for kw in _FRESH_KEYWORDS):
+        return True
+    # Fechas tipo "diciembre 2026" o "de diciembre de 2026".
+    if _MONTH_YEAR_RE.search(text):
+        return True
+    return False
 
 
 # Palabras de relleno que no aportan tema a una consulta de noticias.
@@ -164,16 +181,12 @@ def _enrich_query(query: str) -> str:
     return cleaned
 
 
-async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
-    """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
+async def search_results(
+    query: str, max_results: int = _MAX_RESULTS
+) -> list[dict[str, str]]:
+    """Devuelve resultados web estructurados (title, body, href, source, date).
 
-    - Si la consulta es de noticias genéricas, usa el endpoint de noticias de
-      DDG (devuelve artículos reales con título, fuente y fecha).
-    - Si no, usa la búsqueda web normal.
-    - Si el fetch está habilitado, añade un extracto del contenido real de las
-      páginas más relevantes.
-
-    Lanza excepción si la búsqueda falla; el llamador decide cómo degradar.
+    No lanza excepción: si la búsqueda falla devuelve una lista vacía.
     """
     is_news = _looks_like_news_query(query)
     enriched = _enrich_query(query)
@@ -190,18 +203,19 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
             raw = []
 
     if not raw:
-        raw = await asyncio.wait_for(
-            asyncio.to_thread(_search_sync, enriched, max_results),
-            timeout=_TIMEOUT_S,
-        )
-    if not raw:
-        return ""
+        try:
+            raw = await asyncio.wait_for(
+                asyncio.to_thread(_search_sync, enriched, max_results),
+                timeout=_TIMEOUT_S,
+            )
+        except Exception:
+            logger.exception("Búsqueda web falló para %r", query)
+            return []
 
-    items: list[dict] = []
+    items: list[dict[str, str]] = []
     for item in raw:
         title = (item.get("title") or "").strip()
         body = (item.get("body") or "").strip()
-        # El endpoint de noticias usa 'url' y 'source'/'date' en vez de 'href'.
         href = (item.get("href") or item.get("url") or "").strip()
         source = (item.get("source") or "").strip()
         date = (item.get("date") or "").strip()
@@ -216,7 +230,21 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
                 "date": date,
             }
         )
+    return items
 
+
+async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
+    """Devuelve un bloque de texto con los resultados web para inyectar en el prompt.
+
+    - Si la consulta es de noticias genéricas, usa el endpoint de noticias de
+      DDG (devuelve artículos reales con título, fuente y fecha).
+    - Si no, usa la búsqueda web normal.
+    - Si el fetch está habilitado, añade un extracto del contenido real de las
+      páginas más relevantes.
+
+    Lanza excepción si la búsqueda falla; el llamador decide cómo degradar.
+    """
+    items = await search_results(query, max_results)
     if not items:
         return ""
 

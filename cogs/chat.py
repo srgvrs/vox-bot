@@ -19,7 +19,7 @@ from ai.client import (
     daily_usage,
 )
 from ai.charts import extract_chart_spec, needs_chart, render_chart
-from ai.web_search import needs_web_search, search_context
+from ai.web_search import needs_web_search, search_context, search_results
 from config import settings
 from media.downloader import _host_allowed
 from utils.chat_store import store
@@ -40,6 +40,59 @@ _EMPTY_ANSWER_MESSAGE = (
 
 # Mensaje corto cuando el chat falla o está desactivado.
 _CHAT_FAILED_MESSAGE = "No pude responder ahora, intenta de nuevo."
+
+# Frases que indican que el modelo no supo responder y conviene buscar en web.
+_NO_ANSWER_HINTS = (
+    "no tengo información",
+    "no tengo informacion",
+    "no cuento con información",
+    "no cuento con informacion",
+    "no dispongo de información",
+    "no dispongo de informacion",
+    "no puedo acceder a internet",
+    "no tengo acceso a internet",
+    "no tengo datos",
+    "no sé",
+    "no se",
+    "no estoy seguro",
+    "no puedo responder",
+    "no puedo ayudarte con eso",
+    "no tengo conocimiento",
+    "mi conocimiento llega hasta",
+    "mi información llega hasta",
+    "mi informacion llega hasta",
+    "hasta mi última actualización",
+    "hasta mi ultima actualizacion",
+    "no puedo verificar",
+    "no puedo confirmar",
+    "no tengo noticias",
+    "no tengo información sobre",
+    "no tengo informacion sobre",
+)
+
+
+def _looks_like_no_answer(text: str) -> bool:
+    """True si la respuesta del modelo sugiere que no supo contestar."""
+    lowered = (text or "").lower()
+    return any(hint in lowered for hint in _NO_ANSWER_HINTS)
+
+
+def _format_search_fallback(items: list[dict[str, str]]) -> str:
+    """Construye el mensaje 'no entendí tu pregunta pero buscando encontré esto'."""
+    lines = ["No entendí tu pregunta, pero buscando en internet encontré esto:"]
+    for i, item in enumerate(items[:5], start=1):
+        title = item.get("title") or "(sin título)"
+        href = item.get("href") or ""
+        source = item.get("source") or ""
+        date = item.get("date") or ""
+        meta = " · ".join(p for p in (source, date) if p)
+        line = f"**{i}.** {title}"
+        if meta:
+            line += f" _({meta})_"
+        if href:
+            line += f"\n{href}"
+        lines.append(line)
+    return "\n".join(lines)
 
 # Tamaño máximo por mensaje al dividir respuestas largas.
 _CHUNK_SIZE = 1900
@@ -415,6 +468,38 @@ class Chat(commands.Cog):
         try:
             async with message.channel.typing():
                 result = await self._ask(messages)
+                # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
+                if (
+                    not web_context
+                    and _looks_like_no_answer(result.text)
+                ):
+                    logger.info(
+                        "Respuesta sin datos (mención) usuario=%s; se intenta búsqueda web",
+                        message.author.id,
+                    )
+                    try:
+                        web_context = await search_context(text)
+                    except Exception:
+                        logger.exception(
+                            "Búsqueda web de respaldo falló (mención) usuario=%s",
+                            message.author.id,
+                        )
+                    if web_context:
+                        messages = _build_messages(
+                            memory, text, web_context, chart_prompt
+                        )
+                        result = await self._ask(messages)
+                    else:
+                        # Sin resultados: mostrar fallback con lo que haya.
+                        items = await search_results(text)
+                        if items:
+                            fallback = _format_search_fallback(items)
+                            await message.reply(
+                                fallback,
+                                mention_author=False,
+                                allowed_mentions=discord.AllowedMentions.none(),
+                            )
+                            return
         except AIError as exc:
             logger.warning(
                 "Chat no disponible (mención) usuario=%s canal=%s: %s",
@@ -592,6 +677,33 @@ class Chat(commands.Cog):
         messages = _build_messages(memory, texto, web_context, chart_prompt)
         try:
             result = await self._ask(messages)
+            # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
+            if not web_context and _looks_like_no_answer(result.text):
+                logger.info(
+                    "Respuesta sin datos (/preguntar) usuario=%s; se intenta búsqueda web",
+                    interaction.user.id,
+                )
+                try:
+                    web_context = await search_context(texto)
+                except Exception:
+                    logger.exception(
+                        "Búsqueda web de respaldo falló (/preguntar) usuario=%s",
+                        interaction.user.id,
+                    )
+                if web_context:
+                    messages = _build_messages(
+                        memory, texto, web_context, chart_prompt
+                    )
+                    result = await self._ask(messages)
+                else:
+                    items = await search_results(texto)
+                    if items:
+                        fallback = _format_search_fallback(items)
+                        await interaction.followup.send(
+                            fallback,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                        return
         except AIError as exc:
             logger.warning(
                 "Chat no disponible (/preguntar) usuario=%s canal=%s: %s",
