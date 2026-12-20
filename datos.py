@@ -200,11 +200,52 @@ def linea_movimiento(nombre: str) -> str:
     return "• " + " · ".join(partes)
 
 
+# Nombres de tipo en español (clave: id en inglés de Showdown).
+TIPOS_ES: dict[str, str] = {
+    "normal": "Normal",
+    "fire": "Fuego",
+    "water": "Agua",
+    "electric": "Eléctrico",
+    "grass": "Planta",
+    "ice": "Hielo",
+    "fighting": "Lucha",
+    "poison": "Veneno",
+    "ground": "Tierra",
+    "flying": "Volador",
+    "psychic": "Psíquico",
+    "bug": "Bicho",
+    "rock": "Roca",
+    "ghost": "Fantasma",
+    "dragon": "Dragón",
+    "dark": "Siniestro",
+    "steel": "Acero",
+    "fairy": "Hada",
+}
+
+
+def nombre_tipo(tipo: str | None) -> str:
+    """Devuelve el nombre del tipo en español con mayúscula inicial."""
+    if not tipo:
+        return "—"
+    return TIPOS_ES.get(tipo.lower(), tipo.capitalize())
+
+
 def color_por_tipo(tipo: str | None) -> int:
     """Devuelve el color (int) asociado a un tipo, o un gris por defecto."""
     if not tipo:
         return 0x808080
     return _COLORES_TIPO.get(tipo.lower(), 0x808080)
+
+
+def tipo_principal(pid: str) -> str | None:
+    """Devuelve el tipo principal (id en inglés) de un Pokémon, o None."""
+    entrada = _buscar(pokedex, pid)
+    if not entrada:
+        return None
+    tipos = entrada.get("types")
+    if isinstance(tipos, list) and tipos:
+        return str(tipos[0]).lower()
+    return None
 
 
 def datos_pokemon(nombre: str) -> dict[str, Any] | None:

@@ -27,6 +27,8 @@ class EquipoVerView(discord.ui.View):
         super().__init__(timeout=180)
         self.equipo = equipo
         self.author_id = author_id
+        if not any(_set_vacio(s) for s in equipo.sets if isinstance(s, dict)):
+            self.btn_completar.disabled = True
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -55,6 +57,53 @@ class EquipoVerView(discord.ui.View):
         texto = equipos.exportar_pokepaste(self.equipo)
         await enviar_export(
             interaction, texto, self.equipo.nombre, self.author_id
+        )
+
+    @discord.ui.button(
+        label="✨ Completar sets vacíos",
+        style=discord.ButtonStyle.primary,
+        row=0,
+    )
+    async def btn_completar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        """Rellena con el set popular los Pokémon sin datos."""
+        cambiados = 0
+        nuevos_sets: list[dict[str, Any]] = []
+        for set_ in self.equipo.sets:
+            if not isinstance(set_, dict):
+                nuevos_sets.append(set_)
+                continue
+            if _set_vacio(set_):
+                copia = dict(set_)
+                equipos.aplicar_set_por_defecto(copia)
+                nuevos_sets.append(copia)
+                cambiados += 1
+            else:
+                nuevos_sets.append(set_)
+        if cambiados == 0:
+            await interaction.response.send_message(
+                "No hay sets vacíos que completar.", ephemeral=True
+            )
+            return
+        try:
+            await equipos.guardar(
+                self.author_id, self.equipo.nombre, nuevos_sets
+            )
+        except Exception:
+            logger.exception("Error completando sets del equipo")
+            await interaction.response.send_message(
+                "No se pudo guardar el equipo. Inténtalo de nuevo.",
+                ephemeral=True,
+            )
+            return
+        self.equipo.sets = nuevos_sets
+        button.disabled = True
+        embeds = _embeds_equipo(self.equipo)
+        await interaction.response.edit_message(embeds=embeds, view=self)
+        await interaction.followup.send(
+            f"Se completaron {cambiados} set(s) con el set popular.",
+            ephemeral=True,
         )
 
 _MAX_POKEMON = 6
@@ -144,26 +193,194 @@ _DEBILIDADES: dict[str, set[str]] = {
 }
 
 
-def _debilidades_equipo(sets: list[dict[str, Any]]) -> list[tuple[str, int]]:
-    """Devuelve [(tipo, nº de Pokémon débiles)] ordenado por frecuencia."""
-    conteo: dict[str, int] = {}
+# Tabla de resistencias/inmunidades por tipo (atacante -> defensores que lo resisten).
+_RESISTENCIAS: dict[str, set[str]] = {
+    "normal": {"rock", "steel", "ghost"},
+    "fire": {"fire", "water", "rock", "dragon"},
+    "water": {"water", "grass", "dragon"},
+    "electric": {"electric", "grass", "dragon", "ground"},
+    "grass": {"fire", "grass", "poison", "flying", "bug", "dragon", "steel"},
+    "ice": {"fire", "water", "ice", "steel"},
+    "fighting": {"poison", "flying", "psychic", "bug", "fairy", "ghost"},
+    "poison": {"poison", "ground", "rock", "ghost", "steel"},
+    "ground": {"grass", "bug", "flying"},
+    "flying": {"electric", "rock", "steel"},
+    "psychic": {"psychic", "steel", "dark"},
+    "bug": {"fire", "fighting", "poison", "flying", "ghost", "steel", "fairy"},
+    "rock": {"fighting", "ground", "steel"},
+    "ghost": {"dark", "normal"},
+    "dragon": {"steel", "fairy"},
+    "dark": {"fighting", "dark", "fairy"},
+    "steel": {"fire", "water", "electric", "steel"},
+    "fairy": {"fire", "poison", "steel"},
+}
+
+
+def _debilidades_equipo(
+    sets: list[dict[str, Any]],
+) -> tuple[list[tuple[str, int, int]], list[str]]:
+    """Calcula el balance defensivo del equipo.
+
+    Devuelve (lista, x4) donde:
+    - lista: [(tipo_atacante, nº débiles, nº resistentes)] ordenada de peor
+      a mejor balance, solo con tipos donde haya más débiles que resistentes,
+      máximo 6.
+    - x4: nombres de Pokémon con debilidad x4 a algún tipo.
+    """
+    debiles: dict[str, int] = {}
+    resistentes: dict[str, int] = {}
+    x4: list[str] = []
     for set_ in sets:
         if not isinstance(set_, dict):
             continue
         nombre = _nombre_pokemon(set_)
         entrada = datos.datos_pokemon(nombre)
         tipos = entrada.get("types") if isinstance(entrada, dict) else None
-        if not isinstance(tipos, list):
+        if not isinstance(tipos, list) or not tipos:
             continue
-        tipos_pk = {str(t).lower() for t in tipos}
-        for atacante, defensores in _DEBILIDADES.items():
-            if tipos_pk & defensores:
-                conteo[atacante] = conteo.get(atacante, 0) + 1
-    return sorted(conteo.items(), key=lambda x: (-x[1], x[0]))
+        tipos_pk = [str(t).lower() for t in tipos]
+        tipos_set = set(tipos_pk)
+        for atacante in _DEBILIDADES:
+            # Multiplicador: 2 por cada tipo débil, 0.5 por cada resistente,
+            # 0 por inmune.
+            mult = 1.0
+            for t in tipos_pk:
+                if t in _DEBILIDADES.get(atacante, set()):
+                    mult *= 2
+                elif t in _RESISTENCIAS.get(atacante, set()):
+                    mult *= 0.5
+            if mult >= 2:
+                debiles[atacante] = debiles.get(atacante, 0) + 1
+                if mult >= 4 and nombre not in x4:
+                    x4.append(nombre)
+            elif mult <= 0.5:
+                resistentes[atacante] = resistentes.get(atacante, 0) + 1
+    balance: list[tuple[str, int, int]] = []
+    for tipo, n_deb in debiles.items():
+        n_res = resistentes.get(tipo, 0)
+        if n_deb > n_res:
+            balance.append((tipo, n_deb, n_res))
+    balance.sort(key=lambda x: (-(x[1] - x[2]), -x[1], x[0]))
+    return balance[:6], x4
 
 
-def _embed_equipo(equipo: equipos.Equipo) -> discord.Embed:
-    """Construye el embed de un equipo con sus 6 slots y debilidades comunes."""
+_MAX_EMBEDS = 10
+_MAX_CHARS_TOTAL = 6000
+
+
+def _set_vacio(set_: dict[str, Any]) -> bool:
+    """Devuelve True si el set no tiene item, habilidad ni movimientos."""
+    item = set_.get("item")
+    hab = set_.get("ability")
+    movs = set_.get("moves")
+    tiene_item = isinstance(item, str) and bool(item.strip())
+    tiene_hab = isinstance(hab, str) and bool(hab.strip())
+    tiene_movs = isinstance(movs, list) and any(
+        isinstance(m, str) and m.strip() for m in movs
+    )
+    return not (tiene_item or tiene_hab or tiene_movs)
+
+
+def _nombre_movimiento(mov: str) -> str:
+    """Devuelve el nombre oficial en inglés de un movimiento (fallback al id)."""
+    entrada = datos.moves.get(datos.toid(mov))
+    if isinstance(entrada, dict):
+        nombre = entrada.get("name")
+        if isinstance(nombre, str) and nombre:
+            return nombre
+    return mov
+
+
+def _tipo_movimiento(mov: str) -> str | None:
+    """Devuelve el tipo (id en inglés) de un movimiento, o None."""
+    entrada = datos.moves.get(datos.toid(mov))
+    if isinstance(entrada, dict):
+        tipo = entrada.get("type")
+        if isinstance(tipo, str) and tipo:
+            return tipo.lower()
+    return None
+
+
+def _linea_movimiento(mov: str) -> str:
+    """Devuelve una línea compacta con el nombre y el tipo del movimiento."""
+    nombre = _nombre_movimiento(mov)
+    tipo = _tipo_movimiento(mov)
+    if tipo:
+        return f"• {nombre} · {datos.nombre_tipo(tipo)}"
+    return f"• {nombre}"
+
+
+def _embed_pokemon(set_: dict[str, Any]) -> discord.Embed:
+    """Construye el embed compacto de un Pokémon del equipo."""
+    nombre = _nombre_pokemon(set_)
+    pid = _toid(nombre)
+    entrada = datos.datos_pokemon(nombre)
+    tipos = entrada.get("types") if isinstance(entrada, dict) else None
+    tipos_lista = (
+        [str(t).lower() for t in tipos]
+        if isinstance(tipos, list) and tipos
+        else []
+    )
+    tipos_txt = " / ".join(datos.nombre_tipo(t) for t in tipos_lista) or "—"
+    tipo_principal = tipos_lista[0] if tipos_lista else None
+    color = datos.color_por_tipo(tipo_principal)
+
+    embed = discord.Embed(
+        title=f"{nombre} · {tipos_txt}",
+        color=color,
+    )
+    embed.set_thumbnail(url=datos.sprite_url(pid))
+
+    if _set_vacio(set_):
+        embed.description = "Set sin completar"
+        return embed
+
+    item = set_.get("item")
+    item_txt = (
+        datos.nombre_item(item)
+        if isinstance(item, str) and item.strip()
+        else "—"
+    )
+    hab = set_.get("ability")
+    hab_txt = (
+        datos.nombre_habilidad(hab)
+        if isinstance(hab, str) and hab.strip()
+        else "—"
+    )
+    nat = set_.get("nature")
+    nat_txt = str(nat) if isinstance(nat, str) and nat.strip() else "—"
+    embed.description = f"{item_txt} · {hab_txt} · {nat_txt}"
+
+    movs = set_.get("moves")
+    movs_lista = (
+        [str(m) for m in movs if isinstance(m, str) and m.strip()]
+        if isinstance(movs, list)
+        else []
+    )
+    if movs_lista:
+        col_a = movs_lista[:2]
+        col_b = movs_lista[2:4]
+        embed.add_field(
+            name="Movimientos",
+            value="\n".join(_linea_movimiento(m) for m in col_a) or "—",
+            inline=True,
+        )
+        embed.add_field(
+            name="\u200b",
+            value="\n".join(_linea_movimiento(m) for m in col_b) or "—",
+            inline=True,
+        )
+    else:
+        embed.add_field(name="Movimientos", value="—", inline=False)
+    return embed
+
+
+def _embed_cabecera(
+    equipo: equipos.Equipo,
+    balance: list[tuple[str, int, int]],
+    x4: list[str],
+) -> discord.Embed:
+    """Construye el embed de cabecera con el resumen y las debilidades."""
     embed = discord.Embed(
         title=f"Equipo: {equipo.nombre}",
         description=(
@@ -172,63 +389,46 @@ def _embed_equipo(equipo: equipos.Equipo) -> discord.Embed:
         ),
         color=0x3B4CCA,
     )
-    for set_ in equipo.sets:
-        if not isinstance(set_, dict):
-            continue
-        nombre = _nombre_pokemon(set_)
-        pid = _toid(nombre)
-        entrada = datos.datos_pokemon(nombre)
-        tipos = entrada.get("types") if isinstance(entrada, dict) else None
-        tipos_txt = (
-            " / ".join(str(t) for t in tipos)
-            if isinstance(tipos, list) and tipos
-            else "—"
-        )
-        item = set_.get("item")
-        item_txt = (
-            datos.nombre_item(item)
-            if isinstance(item, str) and item
-            else "—"
-        )
-        hab = set_.get("ability")
-        hab_txt = (
-            datos.nombre_habilidad(hab)
-            if isinstance(hab, str) and hab
-            else "—"
-        )
-        nat = set_.get("nature")
-        nat_txt = str(nat) if isinstance(nat, str) and nat else "—"
-        movs = set_.get("moves")
-        movs_lista = (
-            [str(m) for m in movs if isinstance(m, str) and m]
-            if isinstance(movs, list)
-            else []
-        )
-        movs_txt = (
-            "\n".join(f"• {m}" for m in movs_lista) if movs_lista else "—"
-        )
-        valor = (
-            f"**Tipos:** {tipos_txt}\n"
-            f"**Item:** {item_txt}\n"
-            f"**Habilidad:** {hab_txt}\n"
-            f"**Naturaleza:** {nat_txt}\n"
-            f"**Movimientos:**\n{movs_txt}"
+    if balance:
+        deb_txt = " · ".join(
+            f"{datos.nombre_tipo(tipo)} {n_deb}/{n_res}"
+            for tipo, n_deb, n_res in balance
         )
         embed.add_field(
-            name=f"{nombre}",
-            value=valor[:1024],
-            inline=False,
-        )
-        embed.set_thumbnail(url=datos.sprite_url(pid))
-    debilidades = _debilidades_equipo(equipo.sets)
-    if debilidades:
-        deb_txt = " · ".join(f"{tipo} ({n})" for tipo, n in debilidades[:8])
-        embed.add_field(
-            name="Debilidades comunes",
+            name="Debilidades del equipo (débiles/resisten)",
             value=deb_txt,
             inline=False,
         )
+    if x4:
+        embed.add_field(
+            name="⚠️ Debilidad x4",
+            value=", ".join(x4),
+            inline=False,
+        )
     return embed
+
+
+def _embeds_equipo(equipo: equipos.Equipo) -> list[discord.Embed]:
+    """Construye la lista de embeds del equipo respetando los límites."""
+    balance, x4 = _debilidades_equipo(equipo.sets)
+    embeds: list[discord.Embed] = [_embed_cabecera(equipo, balance, x4)]
+    total_chars = len(embeds[0].title or "") + len(embeds[0].description or "")
+    for field in embeds[0].fields:
+        total_chars += len(field.name) + len(field.value)
+    for set_ in equipo.sets:
+        if not isinstance(set_, dict):
+            continue
+        if len(embeds) >= _MAX_EMBEDS:
+            break
+        emb = _embed_pokemon(set_)
+        emb_chars = len(emb.title or "") + len(emb.description or "")
+        for field in emb.fields:
+            emb_chars += len(field.name) + len(field.value)
+        if total_chars + emb_chars > _MAX_CHARS_TOTAL:
+            break
+        embeds.append(emb)
+        total_chars += emb_chars
+    return embeds
 
 
 def _ya_tiene_item(sets: list[dict[str, Any]], item: str) -> bool:
@@ -435,10 +635,10 @@ class Equipo(commands.Cog):
                 ephemeral=True,
             )
             return
-        embed = _embed_equipo(actual)
+        embeds = _embeds_equipo(actual)
         view = EquipoVerView(actual, interaction.user.id)
         await interaction.response.send_message(
-            embed=embed, view=view, ephemeral=not publico
+            embeds=embeds, view=view, ephemeral=not publico
         )
 
     async def _listar_equipos(
