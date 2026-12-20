@@ -186,7 +186,9 @@ def _build_messages(
         if len(web_context) > _MAX_WEB_CONTEXT_CHARS:
             web_context = web_context[:_MAX_WEB_CONTEXT_CHARS] + "\n…(recortado)"
         system_parts.append(
-            "Contexto de búsqueda web (úsalo si es relevante):\n" + web_context
+            "Contexto de búsqueda web (úsalo si es relevante, pero NO menciones "
+            "que buscaste ni describas el proceso; responde directo):\n"
+            + web_context
         )
     if chart_prompt:
         system_parts.append(
