@@ -33,6 +33,7 @@ _MAX_MESSAGE_CHARS = 1900  # margen bajo el límite de 2000 de Discord
 _MEMORY_TTL_S = 1800  # 30 min
 _MEMORY_MAX_TURNS = 12
 _MEMORY_MAX_CHANNELS = 200
+_MAX_WEB_CONTEXT_CHARS = 6000  # tope del contexto web inyectado al prompt
 
 # --- Estado en memoria -----------------------------------------------------
 
@@ -180,6 +181,9 @@ def _build_messages(
 ) -> list[dict[str, str]]:
     system_parts = [settings.chat_system_prompt]
     if web_context:
+        # Recortar el contexto web para no inflar el prompt.
+        if len(web_context) > _MAX_WEB_CONTEXT_CHARS:
+            web_context = web_context[:_MAX_WEB_CONTEXT_CHARS] + "\n…(recortado)"
         system_parts.append(
             "Contexto de búsqueda web (úsalo si es relevante):\n" + web_context
         )
@@ -577,10 +581,11 @@ class Chat(commands.Cog):
         """
         answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
         chart_path = None
-        if settings.chat_charts_enabled:
-            answer, spec = extract_chart_spec(answer)
-            if spec is not None:
-                chart_path = await render_chart(spec)
+        # Siempre extraer el bloque ```chart``` para que no se filtre al texto,
+        # aunque las gráficas estén desactivadas.
+        answer, spec = extract_chart_spec(answer)
+        if spec is not None and settings.chat_charts_enabled:
+            chart_path = await render_chart(spec)
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
@@ -673,6 +678,31 @@ class Chat(commands.Cog):
         await interaction.response.send_message(
             "\n".join(lines), ephemeral=True
         )
+
+    @chat_group.command(
+        name="limpiar",
+        description="Borra la memoria de conversación de este canal",
+    )
+    async def limpiar(self, interaction: discord.Interaction) -> None:
+        if interaction.channel_id is None:
+            await interaction.response.send_message(
+                "Este comando solo funciona en un canal.", ephemeral=True
+            )
+            return
+        removed = 0
+        for key in list(_memories):
+            if key[0] == interaction.channel_id:
+                _memories.pop(key, None)
+                removed += 1
+        if removed:
+            await interaction.response.send_message(
+                f"Memoria borrada ({removed} conversación(es)).",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                "No había memoria que borrar en este canal.", ephemeral=True
+            )
 
     @chat_group.command(name="estado", description="Estado del chatbot")
     async def estado(self, interaction: discord.Interaction) -> None:

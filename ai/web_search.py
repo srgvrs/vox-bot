@@ -140,6 +140,57 @@ _WEB_SEARCH_INTENT_PHRASES = (
     "google this",
     "look it up",
     "look this up",
+    "qué es ",
+    "que es ",
+    "cómo funciona",
+    "como funciona",
+    "dónde comprar",
+    "donde comprar",
+    "cuánto cuesta",
+    "cuanto cuesta",
+    "cuál es el mejor",
+    "cual es el mejor",
+)
+
+# Palabras que sugieren que la consulta es de noticias (usa endpoint news).
+_NEWS_KEYWORDS = (
+    "noticia",
+    "noticias",
+    "última hora",
+    "ultima hora",
+    "últimos",
+    "ultimos",
+    "reciente",
+    "recientes",
+    "ayer",
+    "esta semana",
+    "este mes",
+)
+
+# Frases de boilerplate que se eliminan del texto extraído de páginas.
+_BOILERPLATE_PHRASES = (
+    "aceptar cookies",
+    "aceptar todas",
+    "política de cookies",
+    "politica de cookies",
+    "suscríbete",
+    "suscribete",
+    "inicia sesión",
+    "inicia sesion",
+    "regístrate",
+    "registrate",
+    "compartir en",
+    "síguenos",
+    "siguenos",
+    "todos los derechos reservados",
+    "all rights reserved",
+    "privacy policy",
+    "terms of service",
+    "cookie policy",
+    "skip to content",
+    "saltar al contenido",
+    "menú principal",
+    "menu principal",
 )
 
 # Dominios de tecnología / open source que se prefieren al ordenar resultados.
@@ -192,6 +243,31 @@ def _is_tech_domain(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in _TECH_DOMAINS)
 
 
+def _dedupe_by_host(
+    items: list[dict[str, Any]], max_per_host: int = 2
+) -> list[dict[str, Any]]:
+    """Limita cuántos resultados se conservan por host (diversidad)."""
+    counts: dict[str, int] = {}
+    kept: list[dict[str, Any]] = []
+    for it in items:
+        try:
+            host = (urlparse(it["href"]).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host:
+            counts[host] = counts.get(host, 0) + 1
+            if counts[host] > max_per_host:
+                continue
+        kept.append(it)
+    return kept
+
+
+def _is_news_query(query: str) -> bool:
+    """True si la consulta parece pedir noticias (usa el endpoint news)."""
+    lowered = query.lower()
+    return any(kw in lowered for kw in _NEWS_KEYWORDS)
+
+
 async def search_results(
     query: str, max_results: int = _MAX_RESULTS
 ) -> list[dict[str, Any]]:
@@ -199,17 +275,27 @@ async def search_results(
 
     Cada resultado es un dict con: title, body, href, source, date.
     Usa caché TTL por consulta normalizada.
+    Para consultas de noticias usa el endpoint news de DDG (artículos reales
+    con fuente y fecha); si falla, cae al endpoint web normal.
     """
     key = normalize_query(query)
     cached = _results_cache.get(key)
     if cached is not None:
         return cached
 
-    try:
-        raw = await asyncio.to_thread(_search_sync, query, max_results)
-    except Exception:
-        logger.exception("Búsqueda web falló para %r", query)
-        return []
+    raw: list[dict[str, Any]] = []
+    if _is_news_query(query):
+        try:
+            raw = await asyncio.to_thread(_search_news_sync, query, max_results)
+        except Exception:
+            logger.exception("Búsqueda de noticias falló para %r", query)
+            raw = []
+    if not raw:
+        try:
+            raw = await asyncio.to_thread(_search_sync, query, max_results)
+        except Exception:
+            logger.exception("Búsqueda web falló para %r", query)
+            return []
 
     items = _normalize_results(raw)
     if items:
@@ -251,6 +337,9 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     # Preferir dominios de tecnología / open source (GitHub, MIT, arXiv, ...)
     # manteniendo el orden original de DDG dentro de cada grupo.
     items = sorted(items, key=lambda it: 0 if _is_tech_domain(it["href"]) else 1)
+
+    # Limitar a 2 resultados por host para que el contexto sea más diverso.
+    items = _dedupe_by_host(items, max_per_host=2)
 
     # Fetch en paralelo de las primeras N páginas (si está habilitado).
     # Se prefieren URLs de artículo (con ruta) sobre portadas ("/").
@@ -376,6 +465,7 @@ def _extract_text(html: str) -> str:
     cleaned = _SCRIPT_STYLE_RE.sub(" ", body_html)
     cleaned = _TAG_RE.sub(" ", cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip()
+    cleaned = _strip_boilerplate(cleaned)
 
     limit = settings.web_fetch_max_chars
     parts: list[str] = []
@@ -390,6 +480,29 @@ def _extract_text(html: str) -> str:
 
     text = "\n".join(parts).strip()
     return text[:limit]
+
+
+def _strip_boilerplate(text: str) -> str:
+    """Elimina frases comunes de navegación/cookies/footers del texto."""
+    lowered = text.lower()
+    # Si el texto es corto, no vale la pena procesarlo.
+    if len(text) < 200:
+        return text
+    # Cortar en oraciones aproximadas y descartar las que son boilerplate.
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    kept: list[str] = []
+    for part in parts:
+        low = part.lower().strip()
+        if not low:
+            continue
+        if any(phrase in low for phrase in _BOILERPLATE_PHRASES):
+            continue
+        # Descartar fragmentos muy cortos que suelen ser menús.
+        if len(low) < 25 and not low.endswith((".", "!", "?")):
+            continue
+        kept.append(part)
+    result = " ".join(kept).strip()
+    return result if result else text
 
 
 def _url_specificity(url: str) -> int:
