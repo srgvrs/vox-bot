@@ -257,6 +257,18 @@ class Chat(commands.Cog):
         if not store.enabled:
             return
 
+        # Fuente única de verdad: solo procesar si la mención es "chat".
+        from utils.menciones import clasificar_mencion
+
+        categoria = clasificar_mencion(message, self.bot.user)
+        logger.info(
+            "Mención clasificada (chat) msg=%s categoria=%s",
+            message.id,
+            categoria,
+        )
+        if categoria != "chat":
+            return
+
         text = message.content
         for mention in message.mentions:
             text = text.replace(f"<@{mention.id}>", "")

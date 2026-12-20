@@ -278,62 +278,47 @@ class Enlaces(commands.Cog):
 
         # --- Enrutado en modo mención -----------------------------------
         if mentioned:
-            # 1) Petición de ficha por mención (antes del chatbot y enlaces).
-            if await self._handle_ficha_mencion(message):
-                return
-            ruta = clasificar_mencion(message, self.bot.user)
+            # Fuente única de verdad: clasificar la mención.
+            categoria = clasificar_mencion(message, self.bot.user)
             logger.info(
-                "Mención (enlaces) usuario=%s canal=%s ruta=%s",
-                message.author.id,
-                message.channel.id,
-                ruta,
+                "Mención clasificada (enlaces) msg=%s categoria=%s",
+                message.id,
+                categoria,
             )
-            if ruta == "chat":
+            if categoria == "ficha":
+                # El manejador de fichas actúa solo si la categoría es "ficha".
+                if await self._handle_ficha_mencion(message):
+                    return
+                # Si no se pudo responder (p. ej. cooldown), no seguir.
+                return
+            if categoria == "chat":
                 # El cog Chat se encarga de esta mención.
                 return
-            if ruta == "vacia":
-                await message.reply(
-                    "Mencióname con un enlace de YouTube o Instagram",
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-                return
-            if ruta == "toggle_mensajes":
-                text_only = message.content
-                if self.bot.user is not None:
-                    for mention in (
-                        f"<@{self.bot.user.id}>",
-                        f"<@!{self.bot.user.id}>",
-                    ):
-                        text_only = text_only.replace(mention, " ")
-                toggle = _detect_toggle(text_only.strip())
-                if toggle is None:
-                    # No debería ocurrir; cae al chat como salvaguarda.
+            if categoria == "enlace":
+                url = _extract_video_url(message.content)
+                if url is None:
+                    urls = _extract_urls(message.content)
+                    logger.info(
+                        "Mención con URL no soportada (usuario=%s canal=%s urls=%s)",
+                        message.author.id,
+                        message.channel.id,
+                        urls,
+                    )
+                    await message.reply(
+                        "Ese enlace no está soportado.",
+                        mention_author=False,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
                     return
-                await self._handle_toggle(message, toggle)
-                return
-            # ruta == "descarga"
-            url = _extract_video_url(message.content)
-            if url is None:
-                urls = _extract_urls(message.content)
                 logger.info(
-                    "Mención con URL no soportada (usuario=%s canal=%s urls=%s)",
+                    "Mención -> ruta=descarga (usuario=%s canal=%s url=%s)",
                     message.author.id,
                     message.channel.id,
-                    urls,
+                    url,
                 )
-                await message.reply(
-                    "Ese enlace no está soportado.",
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+            else:
+                # None: no aplica (no debería ocurrir aquí).
                 return
-            logger.info(
-                "Mención -> ruta=descarga (usuario=%s canal=%s url=%s)",
-                message.author.id,
-                message.channel.id,
-                url,
-            )
 
         # --- Modo automático (canal) ------------------------------------
         url = _extract_video_url(message.content)
