@@ -15,7 +15,12 @@ from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
-from ai.web_search import needs_web_search, search_context, search_results
+from ai.web_search import (
+    current_date_es,
+    needs_web_search,
+    search_context,
+    search_results,
+)
 from config import settings
 from utils.chat_store import ChatStore
 from utils.errors import new_error_ref, report_error
@@ -180,7 +185,13 @@ def _build_messages(
     web_context: str,
     chart_prompt: bool,
 ) -> list[dict[str, str]]:
-    system_parts = [settings.chat_system_prompt]
+    system_parts = [
+        settings.chat_system_prompt,
+        f"Fecha actual del sistema: {current_date_es()}. "
+        "Úsala como referencia para interpretar 'hoy', 'ayer', "
+        "'esta semana', etc. Si no tienes datos verificables sobre algo "
+        "reciente, dilo en lugar de inventar.",
+    ]
     if web_context:
         # Recortar el contexto web para no inflar el prompt.
         if len(web_context) > _MAX_WEB_CONTEXT_CHARS:
@@ -717,6 +728,21 @@ class Chat(commands.Cog):
             await interaction.response.send_message(
                 "No había memoria que borrar en este canal.", ephemeral=True
             )
+
+    @app_commands.command(
+        name="fecha",
+        description="Muestra la fecha y hora actual del sistema",
+    )
+    async def fecha(self, interaction: discord.Interaction) -> None:
+        now = time.localtime()
+        fecha = current_date_es()
+        hora = time.strftime("%H:%M:%S", now)
+        zona = time.strftime("%Z", now) or "hora local"
+        await interaction.response.send_message(
+            f"**Fecha del sistema:** {fecha}\n"
+            f"**Hora:** {hora} ({zona})",
+            ephemeral=True,
+        )
 
     @chat_group.command(name="estado", description="Estado del chatbot")
     async def estado(self, interaction: discord.Interaction) -> None:

@@ -14,6 +14,7 @@ import asyncio
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -218,6 +219,46 @@ _TECH_DOMAINS = (
 )
 
 
+_DIAS_ES = (
+    "lunes",
+    "martes",
+    "miércoles",
+    "jueves",
+    "viernes",
+    "sábado",
+    "domingo",
+)
+_MESES_ES = (
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+)
+
+
+def current_date_es() -> str:
+    """Devuelve la fecha actual del sistema en español, p. ej.
+    'domingo, 20 de diciembre de 2026'."""
+    now = datetime.now()
+    return (
+        f"{_DIAS_ES[now.weekday()]}, {now.day} de "
+        f"{_MESES_ES[now.month - 1]} de {now.year}"
+    )
+
+
+def current_year() -> int:
+    """Año actual del sistema (útil para acotar búsquedas de actualidad)."""
+    return datetime.now().year
+
+
 def needs_web_search(text: str) -> bool:
     """Heurística: True si la consulta parece requerir datos actuales de la web.
 
@@ -283,16 +324,27 @@ async def search_results(
     if cached is not None:
         return cached
 
+    # Para consultas de actualidad, añadir el año actual a la query si no
+    # aparece ya, para que DDG priorice resultados frescos.
+    effective_query = query
+    year = str(current_year())
+    if _is_news_query(query) and year not in query:
+        effective_query = f"{query} {year}"
+
     raw: list[dict[str, Any]] = []
     if _is_news_query(query):
         try:
-            raw = await asyncio.to_thread(_search_news_sync, query, max_results)
+            raw = await asyncio.to_thread(
+                _search_news_sync, effective_query, max_results
+            )
         except Exception:
             logger.exception("Búsqueda de noticias falló para %r", query)
             raw = []
     if not raw:
         try:
-            raw = await asyncio.to_thread(_search_sync, query, max_results)
+            raw = await asyncio.to_thread(
+                _search_sync, effective_query, max_results
+            )
         except Exception:
             logger.exception("Búsqueda web falló para %r", query)
             return []
@@ -334,6 +386,16 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     if not items:
         return ""
 
+    # Inyectar la fecha actual del sistema para que el modelo sepa qué es
+    # "hoy" y pueda interpretar correctamente noticias recientes.
+    date_header = (
+        f"Fecha actual del sistema: {current_date_es()} "
+        f"(año {current_year()}).\n"
+        "Usa esta fecha como referencia para interpretar 'hoy', 'ayer', "
+        "'esta semana', etc. Si los resultados no muestran fechas claras, "
+        "indícalo en lugar de inventar.\n\n"
+    )
+
     # Preferir dominios de tecnología / open source (GitHub, MIT, arXiv, ...)
     # manteniendo el orden original de DDG dentro de cada grupo.
     items = sorted(items, key=lambda it: 0 if _is_tech_domain(it["href"]) else 1)
@@ -372,7 +434,7 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
         if excerpt:
             block += f"\n--- Extracto de la página ---\n{excerpt}"
         lines.append(block)
-    return "\n\n".join(lines)
+    return date_header + "\n\n".join(lines)
 
 
 async def fetch_page_text(url: str) -> str:
