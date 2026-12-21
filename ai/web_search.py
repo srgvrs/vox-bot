@@ -14,7 +14,7 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
@@ -39,6 +39,14 @@ _search_chain: SearchChain | None = None
 _WEB_SEARCH_TOOL_MAX_CHARS = 6000
 _WEB_SEARCH_TOOL_MAX_RESULTS = 5
 _WEB_SEARCH_TOOL_SNIPPET_CHARS = 400
+
+# Máximo de resultados combinados (Serper /search + /news).
+_COMBINED_MAX_RESULTS = 6
+
+# Endpoints de Serper.
+_SERPER_SEARCH_URL = "https://google.serper.dev/search"
+_SERPER_NEWS_URL = "https://google.serper.dev/news"
+_SERPER_TIMEOUT_S = 8
 
 # Periodos válidos para `tbs=qdr:<periodo>` (día/semana/mes/año).
 _VALID_PERIODOS = ("d", "w", "m", "y")
@@ -528,6 +536,148 @@ def _filter_useful(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [it for it in items if not _is_image_url(it.get("href") or "")]
 
 
+async def _serper_post(
+    url: str, query: str, tbs: str | None, num: int
+) -> list[dict[str, Any]]:
+    """POST a un endpoint de Serper y devuelve la lista cruda de resultados.
+
+    Lanza excepción si la petición falla o si no hay API key.
+    """
+    api_key = settings.serper_api_key
+    if not api_key:
+        raise RuntimeError("SERPER_API_KEY no configurada")
+    payload: dict[str, Any] = {"q": query, "num": num, "gl": "us", "hl": "en"}
+    if tbs:
+        payload["tbs"] = tbs
+    headers = {
+        "X-API-KEY": api_key,
+        "Content-Type": "application/json",
+    }
+    timeout = aiohttp.ClientTimeout(total=_SERPER_TIMEOUT_S)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, json=payload, headers=headers) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Serper {url} respondió {resp.status}")
+            data = await resp.json()
+    if url == _SERPER_NEWS_URL:
+        return list(data.get("news") or [])
+    return list(data.get("organic") or [])
+
+
+def _normalize_serper_news(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normaliza resultados de Serper /news al formato común."""
+    items: list[dict[str, Any]] = []
+    for r in raw or []:
+        link = (r.get("link") or r.get("url") or "").strip()
+        if not link:
+            continue
+        items.append(
+            {
+                "title": (r.get("title") or "").strip(),
+                "body": (r.get("snippet") or "").strip(),
+                "href": link,
+                "source": (r.get("source") or "").strip(),
+                "date": (r.get("date") or "").strip(),
+            }
+        )
+    return items
+
+
+def _normalize_serper_search(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normaliza resultados de Serper /search al formato común."""
+    items: list[dict[str, Any]] = []
+    for r in raw or []:
+        link = (r.get("link") or r.get("url") or "").strip()
+        if not link:
+            continue
+        items.append(
+            {
+                "title": (r.get("title") or "").strip(),
+                "body": (r.get("snippet") or "").strip(),
+                "href": link,
+                "source": (r.get("source") or "").strip(),
+                "date": (r.get("date") or "").strip(),
+            }
+        )
+    return items
+
+
+def _parse_date_loose(value: str) -> datetime | None:
+    """Intenta parsear fechas tipo '2 days ago', 'Dec 20, 2026', ISO, etc."""
+    if not value:
+        return None
+    v = value.strip()
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        pass
+    for fmt in (
+        "%b %d, %Y",
+        "%B %d, %Y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+    ):
+        try:
+            return datetime.strptime(v, fmt)
+        except ValueError:
+            continue
+    low = v.lower()
+    m = re.match(r"(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago", low)
+    if m:
+        n = int(m.group(1))
+        unit = m.group(2)
+        now = datetime.now()
+        if unit == "minute":
+            return now - timedelta(minutes=n)
+        if unit == "hour":
+            return now - timedelta(hours=n)
+        if unit == "day":
+            return now - timedelta(days=n)
+        if unit == "week":
+            return now - timedelta(weeks=n)
+        if unit == "month":
+            return now - timedelta(days=30 * n)
+        if unit == "year":
+            return now - timedelta(days=365 * n)
+    return None
+
+
+def _combine_serper_results(
+    search_items: list[dict[str, Any]],
+    news_items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Combina /search y /news: deduplica por URL, conserva fecha y fuente,
+    ordena de más nuevo a más viejo y limita a `_COMBINED_MAX_RESULTS`."""
+    by_url: dict[str, dict[str, Any]] = {}
+    for it in news_items + search_items:
+        href = it.get("href") or ""
+        if not href:
+            continue
+        existing = by_url.get(href)
+        if existing is None:
+            by_url[href] = it
+            continue
+        if not existing.get("date") and it.get("date"):
+            existing["date"] = it["date"]
+        if not existing.get("source") and it.get("source"):
+            existing["source"] = it["source"]
+        if not existing.get("body") and it.get("body"):
+            existing["body"] = it["body"]
+
+    combined = list(by_url.values())
+
+    def _sort_key(it: dict[str, Any]) -> tuple[int, float]:
+        dt = _parse_date_loose(it.get("date") or "")
+        if dt is None:
+            return (1, 0.0)
+        return (0, -dt.timestamp())
+
+    combined.sort(key=_sort_key)
+    return combined[:_COMBINED_MAX_RESULTS]
+
+
 async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
     """Herramienta `web_search` para function calling.
 
@@ -590,6 +740,77 @@ async def _web_search_tool_results(
     3. Cadena con `tbs=qdr:y`.
     4. Cadena sin filtro de fecha.
     """
+    # 1) Para consultas de novedades/noticias: combinar Serper /news + /search.
+    if _is_news_query(query) and settings.serper_api_key:
+        try:
+            tbs = f"qdr:{periodo}"
+            news_raw, search_raw = await asyncio.gather(
+                _serper_post(_SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS),
+                _serper_post(_SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS),
+                return_exceptions=True,
+            )
+            news_items = (
+                _normalize_serper_news(news_raw)
+                if not isinstance(news_raw, Exception)
+                else []
+            )
+            search_items = (
+                _normalize_serper_search(search_raw)
+                if not isinstance(search_raw, Exception)
+                else []
+            )
+            if isinstance(news_raw, Exception):
+                logger.warning(
+                    "web_search_tool: Serper /news falló para %r: %s",
+                    query,
+                    news_raw,
+                )
+            if isinstance(search_raw, Exception):
+                logger.warning(
+                    "web_search_tool: Serper /search falló para %r: %s",
+                    query,
+                    search_raw,
+                )
+            combined = _combine_serper_results(search_items, news_items)
+            # Registrar descartados y conservados tras el filtro de Serper.
+            seen_urls: set[str] = set()
+            kept: list[dict[str, Any]] = []
+            for it in combined:
+                href = (it.get("href") or "").strip()
+                if not href:
+                    continue
+                if href in seen_urls:
+                    logger.info(
+                        "Descartado: %s motivo=duplicado", href
+                    )
+                    continue
+                if _is_image_url(href):
+                    logger.info(
+                        "Descartado: %s motivo=imagen", href
+                    )
+                    continue
+                seen_urls.add(href)
+                kept.append(it)
+            for it in kept:
+                logger.info(
+                    "Conservado: %s %s %s",
+                    (it.get("date") or "").strip() or "(sin fecha)",
+                    (it.get("title") or "").strip() or "(sin título)",
+                    (it.get("href") or "").strip(),
+                )
+            combined = kept
+            if combined:
+                logger.info(
+                    "web_search_tool: %d resultados combinados (Serper news+search) para %r",
+                    len(combined),
+                    query,
+                )
+                return combined, False
+        except Exception:
+            logger.exception(
+                "web_search_tool: combinación Serper falló para %r", query
+            )
+
     if _is_news_query(query):
         try:
             raw = await asyncio.to_thread(
