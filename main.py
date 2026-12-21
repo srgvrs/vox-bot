@@ -18,6 +18,7 @@ from discord.ext import commands, tasks
 
 import datos as datos_module
 import meta as meta_module
+from ai.knowledge import construir_indice
 from config import settings
 from services.video_cache import video_cache
 from services.video_queue import video_queue
@@ -59,6 +60,11 @@ class MediaBot(commands.Bot):
         video_cache.start()
         meta_module.cargar_meta()
         await datos_module.cargar_datos()
+        try:
+            Path("data/knowledge/libros").mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logging.warning("No se pudo crear data/knowledge/libros: %s", exc)
+        await asyncio.to_thread(construir_indice)
         self._meta_task.start()
         _log_admin_ids()
         await _log_versions()

@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ai.knowledge import construir_indice
 from config import settings
 from utils.errors import count_last_hour
 
@@ -188,6 +189,30 @@ class Admin(commands.Cog):
             inline=False,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="reindexar",
+        description="Reconstruye el índice de libros locales (solo admins)",
+    )
+    async def reindexar(self, interaction: discord.Interaction) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            import asyncio
+
+            total = await asyncio.to_thread(construir_indice)
+            await interaction.followup.send(
+                f"Índice reconstruido: {total} fragmentos.", ephemeral=True
+            )
+        except Exception as exc:
+            logger.exception("Error en /reindexar: %s", exc)
+            await interaction.followup.send(
+                f"No se pudo reconstruir el índice: {exc}", ephemeral=True
+            )
 
 
 async def setup(bot: commands.Bot) -> None:

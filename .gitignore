@@ -9,6 +9,8 @@ cache/*
 !cache/.gitkeep
 logs/
 data/
+data/knowledge/libros/
+data/index/
 .aider*
 !.aider.conf.yml
 
