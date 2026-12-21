@@ -142,7 +142,14 @@ def leer_archivo(f: Path) -> str:
     if ext == ".epub":
         return leer_epub(f)
     if ext == ".txt":
-        return f.read_text(encoding="utf-8", errors="ignore")
+        import re
+
+        texto = f.read_text(encoding="utf-8", errors="ignore")
+        # Recorta el bloque de licencia de Project Gutenberg si está presente.
+        m = re.search(r"\*\*\* START OF .*?\*\*\*(.*?)\*\*\* END OF", texto, re.S)
+        if m:
+            texto = m.group(1)
+        return texto
     raise ValueError(f"Extensión no soportada: {ext}")
 
 
