@@ -11,8 +11,11 @@ from rank_bm25 import BM25Okapi
 logger = logging.getLogger(__name__)
 
 _LIBROS_DIR = Path("data/knowledge/libros")
-_CHUNK_SIZE = 1000
-_CHUNK_OVERLAP = 150
+_CHUNK_TARGET = 900
+_CHUNK_MAX = 1400
+# Si un archivo tiene menos líneas en blanco que este umbral, se asume texto
+# con saltos de línea duros y se parte por frases en lugar de por párrafos.
+_MIN_BLANK_LINES = 3
 
 # Estado del índice en memoria.
 _bm25: BM25Okapi | None = None
@@ -30,21 +33,85 @@ def _tokenizar(texto: str) -> list[str]:
     return _normalizar(texto).split()
 
 
-def _partir_en_fragmentos(texto: str) -> list[str]:
-    """Parte el texto en fragmentos de ~1000 caracteres con 150 de solape."""
-    if not texto:
-        return []
+def _partir_por_frases(texto: str) -> list[str]:
+    """Divide un texto en frases aproximadas usando signos de puntuación."""
+    import re
+
+    piezas = re.split(r"(?<=[.!?…])\s+", texto)
+    return [p.strip() for p in piezas if p.strip()]
+
+
+def _cortar_bloque(bloque: str, maximo: int) -> list[str]:
+    """Corta un bloque demasiado largo por frases (o por caracteres si hace falta)."""
+    if len(bloque) <= maximo:
+        return [bloque]
+    frases = _partir_por_frases(bloque)
+    if not frases:
+        return [bloque[i : i + maximo] for i in range(0, len(bloque), maximo)]
+    resultado: list[str] = []
+    actual = ""
+    for frase in frases:
+        if len(frase) > maximo:
+            if actual:
+                resultado.append(actual)
+                actual = ""
+            for i in range(0, len(frase), maximo):
+                resultado.append(frase[i : i + maximo])
+            continue
+        candidato = f"{actual} {frase}".strip() if actual else frase
+        if len(candidato) <= maximo:
+            actual = candidato
+        else:
+            if actual:
+                resultado.append(actual)
+            actual = frase
+    if actual:
+        resultado.append(actual)
+    return resultado
+
+
+def _agrupar_parrafos(parrafos: list[str]) -> list[str]:
+    """Une párrafos consecutivos hasta ~_CHUNK_TARGET caracteres (máx. _CHUNK_MAX)."""
     fragmentos: list[str] = []
-    inicio = 0
-    largo = len(texto)
-    paso = _CHUNK_SIZE - _CHUNK_OVERLAP
-    while inicio < largo:
-        fin = min(inicio + _CHUNK_SIZE, largo)
-        fragmentos.append(texto[inicio:fin])
-        if fin >= largo:
-            break
-        inicio += paso
+    actual = ""
+    for parrafo in parrafos:
+        parrafo = parrafo.strip()
+        if not parrafo:
+            continue
+        if len(parrafo) > _CHUNK_MAX:
+            if actual:
+                fragmentos.append(actual)
+                actual = ""
+            fragmentos.extend(_cortar_bloque(parrafo, _CHUNK_MAX))
+            continue
+        candidato = f"{actual}\n\n{parrafo}" if actual else parrafo
+        if len(candidato) <= _CHUNK_TARGET:
+            actual = candidato
+        elif len(candidato) <= _CHUNK_MAX and not actual:
+            actual = candidato
+        else:
+            if actual:
+                fragmentos.append(actual)
+            actual = parrafo
+    if actual:
+        fragmentos.append(actual)
     return fragmentos
+
+
+def _partir_en_fragmentos(texto: str) -> list[str]:
+    """Parte el texto en fragmentos por párrafos (o por frases si no hay líneas en blanco)."""
+    if not texto or not texto.strip():
+        return []
+    import re
+
+    # Detectar si el archivo tiene suficientes líneas en blanco para fiarse de párrafos.
+    lineas_en_blanco = len(re.findall(r"\n\s*\n", texto))
+    if lineas_en_blanco < _MIN_BLANK_LINES:
+        # Texto con saltos de línea duros: partir por frases y agrupar.
+        frases = _partir_por_frases(texto)
+        return _agrupar_parrafos(frases)
+    parrafos = re.split(r"\n\s*\n", texto)
+    return _agrupar_parrafos(parrafos)
 
 
 def construir_indice() -> int:
