@@ -1,6 +1,8 @@
 """Cog de administración: /estado (solo ADMIN_USER_IDS)."""
+import asyncio
 import logging
 import platform
+import re
 import shutil
 import time
 from pathlib import Path
@@ -16,6 +18,28 @@ from utils.errors import count_last_hour
 logger = logging.getLogger(__name__)
 
 _START_TIME = time.monotonic()
+
+_LIBROS_DIR = Path("data/knowledge/libros")
+_EXTENSIONES_PERMITIDAS = (".txt", ".epub")
+_MAX_LIBRO_BYTES = 15 * 1024 * 1024  # 15 MB
+_NOMBRE_LIBRO_RE = re.compile(r"[^a-z0-9_-]+")
+
+
+def _sanitizar_nombre_libro(nombre: str) -> str:
+    """Normaliza el nombre de un libro: minúsculas, sin espacios ni caracteres raros.
+
+    Conserva la extensión (.txt o .epub). Si el resultado queda vacío,
+    devuelve una cadena vacía para que el llamador lo rechace.
+    """
+    base = Path(nombre).name  # evita rutas tipo ../../etc/passwd
+    ext = Path(base).suffix.lower()
+    if ext not in _EXTENSIONES_PERMITIDAS:
+        return ""
+    stem = Path(base).stem.lower()
+    stem = _NOMBRE_LIBRO_RE.sub("-", stem).strip("-")
+    if not stem:
+        return ""
+    return f"{stem}{ext}"
 
 
 def _is_admin(user_id: int) -> bool:
@@ -64,6 +88,52 @@ def _format_uptime(seconds: float) -> str:
         parts.append(f"{minutes}m")
     parts.append(f"{secs}s")
     return " ".join(parts)
+
+
+class _ConfirmarBorrarLibroView(discord.ui.View):
+    """Confirmación en dos pasos para borrar un libro."""
+
+    def __init__(self, nombre: str, author_id: int) -> None:
+        super().__init__(timeout=60)
+        self.nombre = nombre
+        self.author_id = author_id
+        self.confirmado = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Solo quien invocó el comando puede confirmar.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Borrar", style=discord.ButtonStyle.danger)
+    async def borrar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        self.confirmado = True
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(
+            content=f"Borrando `{self.nombre}`…", view=self
+        )
+        self.stop()
+
+    @discord.ui.button(label="Cancelar", style=discord.ButtonStyle.secondary)
+    async def cancelar(
+        self, interaction: discord.Interaction, button: discord.ui.Button
+    ) -> None:
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(
+            content="Operación cancelada.", view=self
+        )
+        self.stop()
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            child.disabled = True
 
 
 class Admin(commands.Cog):
@@ -202,8 +272,6 @@ class Admin(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            import asyncio
-
             total = await asyncio.to_thread(construir_indice)
             await interaction.followup.send(
                 f"Índice reconstruido: {total} fragmentos.", ephemeral=True
@@ -212,6 +280,174 @@ class Admin(commands.Cog):
             logger.exception("Error en /reindexar: %s", exc)
             await interaction.followup.send(
                 f"No se pudo reconstruir el índice: {exc}", ephemeral=True
+            )
+
+    @app_commands.command(
+        name="libro_subir",
+        description="Sube un libro (.txt o .epub) a la biblioteca (solo admins)",
+    )
+    @app_commands.describe(archivo="Archivo .txt o .epub (máx. 15 MB)")
+    async def libro_subir(
+        self,
+        interaction: discord.Interaction,
+        archivo: discord.Attachment,
+    ) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+
+        nombre = _sanitizar_nombre_libro(archivo.filename or "")
+        if not nombre:
+            await interaction.response.send_message(
+                "Extensión no permitida. Solo se aceptan `.txt` o `.epub`.",
+                ephemeral=True,
+            )
+            return
+        if archivo.size > _MAX_LIBRO_BYTES:
+            await interaction.response.send_message(
+                f"El archivo pesa {_human_bytes(archivo.size)} y supera el "
+                f"máximo de {_human_bytes(_MAX_LIBRO_BYTES)}.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            _LIBROS_DIR.mkdir(parents=True, exist_ok=True)
+            destino = _LIBROS_DIR / nombre
+            data = await archivo.read()
+            if len(data) > _MAX_LIBRO_BYTES:
+                await interaction.followup.send(
+                    f"El archivo supera el máximo de "
+                    f"{_human_bytes(_MAX_LIBRO_BYTES)}.",
+                    ephemeral=True,
+                )
+                return
+            await asyncio.to_thread(destino.write_bytes, data)
+            logger.info(
+                "Libro subido por %s: %s (%s)",
+                interaction.user.id,
+                nombre,
+                _human_bytes(len(data)),
+            )
+            total = await asyncio.to_thread(construir_indice)
+            await interaction.followup.send(
+                f"Libro guardado como `{nombre}` "
+                f"({_human_bytes(len(data))}).\n"
+                f"Índice reconstruido: **{total}** fragmentos en total.",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            logger.exception("Error en /libro_subir: %s", exc)
+            await interaction.followup.send(
+                f"No se pudo guardar el libro: {exc}", ephemeral=True
+            )
+
+    @app_commands.command(
+        name="libro_lista",
+        description="Lista los libros de la biblioteca local (solo admins)",
+    )
+    async def libro_lista(self, interaction: discord.Interaction) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+        try:
+            if not _LIBROS_DIR.is_dir():
+                await interaction.response.send_message(
+                    "La carpeta de libros no existe todavía.", ephemeral=True
+                )
+                return
+            libros = sorted(
+                p
+                for p in _LIBROS_DIR.iterdir()
+                if p.is_file() and p.suffix.lower() in _EXTENSIONES_PERMITIDAS
+            )
+            if not libros:
+                await interaction.response.send_message(
+                    "No hay libros en la biblioteca.", ephemeral=True
+                )
+                return
+            lineas = ["**Libros en la biblioteca:**"]
+            total_bytes = 0
+            for p in libros:
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    size = 0
+                total_bytes += size
+                lineas.append(f"• `{p.name}` — {_human_bytes(size)}")
+            lineas.append(
+                f"\n**Total:** {len(libros)} libros · "
+                f"{_human_bytes(total_bytes)}"
+            )
+            texto = "\n".join(lineas)
+            if len(texto) > 1900:
+                texto = texto[:1900] + "\n…(lista recortada)"
+            await interaction.response.send_message(texto, ephemeral=True)
+        except Exception as exc:
+            logger.exception("Error en /libro_lista: %s", exc)
+            await interaction.response.send_message(
+                f"No se pudo listar la biblioteca: {exc}", ephemeral=True
+            )
+
+    @app_commands.command(
+        name="libro_borrar",
+        description="Borra un libro de la biblioteca (solo admins)",
+    )
+    @app_commands.describe(nombre="Nombre del archivo (p. ej. paradise-lost.txt)")
+    async def libro_borrar(
+        self, interaction: discord.Interaction, nombre: str
+    ) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+        nombre_limpio = _sanitizar_nombre_libro(nombre)
+        if not nombre_limpio:
+            await interaction.response.send_message(
+                "Nombre inválido. Debe terminar en `.txt` o `.epub`.",
+                ephemeral=True,
+            )
+            return
+        destino = _LIBROS_DIR / nombre_limpio
+        if not destino.is_file():
+            await interaction.response.send_message(
+                f"No existe `{nombre_limpio}` en la biblioteca.",
+                ephemeral=True,
+            )
+            return
+
+        view = _ConfirmarBorrarLibroView(nombre_limpio, interaction.user.id)
+        await interaction.response.send_message(
+            f"¿Seguro que quieres borrar `{nombre_limpio}`?",
+            view=view,
+            ephemeral=True,
+        )
+        await view.wait()
+        if not view.confirmado:
+            return
+        try:
+            await asyncio.to_thread(destino.unlink, True)
+            logger.info(
+                "Libro borrado por %s: %s",
+                interaction.user.id,
+                nombre_limpio,
+            )
+            total = await asyncio.to_thread(construir_indice)
+            await interaction.followup.send(
+                f"Libro `{nombre_limpio}` borrado.\n"
+                f"Índice reconstruido: **{total}** fragmentos en total.",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            logger.exception("Error en /libro_borrar: %s", exc)
+            await interaction.followup.send(
+                f"No se pudo borrar el libro: {exc}", ephemeral=True
             )
 
 
