@@ -16,7 +16,12 @@ from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
-from ai.knowledge import buscar_libros, construir_indice, listar_libros_info
+from ai.knowledge import (
+    buscar_libros,
+    cita_valida,
+    construir_indice,
+    listar_libros_info,
+)
 from ai.social_feeds import fuentes_sociales
 from ai.web_search import (
     buscar_web,
@@ -468,7 +473,14 @@ def _build_messages(
             "fragmentos recibidos (incluidos los vecinos) y, si no bastan, "
             "haz una segunda búsqueda con otras palabras clave.\n"
             "- Si tras la segunda búsqueda sigue sin haber coincidencias, "
-            "dilo claramente."
+            "dilo claramente.\n"
+            "- NUNCA cites ni parafrasees un libro local sin haber llamado "
+            "antes a buscar_libros en esta misma petición.\n"
+            "- Toda cita entre comillas debe copiarse LITERALMENTE del "
+            "resultado de buscar_libros (no la reformules ni la traduzcas "
+            "dentro de las comillas).\n"
+            "- Si buscar_libros no devuelve coincidencias, dilo claramente "
+            "en lugar de inventar una cita."
         )
     system_parts = [
         settings.chat_system_prompt,
@@ -656,10 +668,14 @@ class Chat(commands.Cog):
         )
         messages = _build_messages(text, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []
+        contexto_libros: list[str] = []
         try:
             async with message.channel.typing():
                 result = await self._run_tool_loop(
-                    messages, provider, fuentes=fuentes
+                    messages,
+                    provider,
+                    fuentes=fuentes,
+                    contexto_libros=contexto_libros,
                 )
                 # Fallback legado: si el modelo no supo responder y no se buscó
                 # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -740,6 +756,16 @@ class Chat(commands.Cog):
             result.prompt_tokens,
             result.completion_tokens,
             f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
+        )
+
+        result = await self._verificar_citas(
+            result,
+            messages,
+            provider,
+            contexto_libros,
+            fuentes,
+            user_id=message.author.id,
+            canal=message.channel.id,
         )
 
         await self._send_answer(
@@ -865,9 +891,13 @@ class Chat(commands.Cog):
         )
         messages = _build_messages(texto, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []
+        contexto_libros: list[str] = []
         try:
             result = await self._run_tool_loop(
-                messages, provider, fuentes=fuentes
+                messages,
+                provider,
+                fuentes=fuentes,
+                contexto_libros=contexto_libros,
             )
             # Fallback legado: si el modelo no supo responder y no se buscó
             # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -944,6 +974,16 @@ class Chat(commands.Cog):
             f"{result.cost_usd:.6f}" if result.cost_usd is not None else "n/d",
         )
 
+        result = await self._verificar_citas(
+            result,
+            messages,
+            provider,
+            contexto_libros,
+            fuentes,
+            user_id=interaction.user.id,
+            canal=interaction.channel_id,
+        )
+
         await self._send_answer(
             result,
             lambda chunk, file: interaction.followup.send(
@@ -984,6 +1024,7 @@ class Chat(commands.Cog):
         messages: list[dict[str, Any]],
         preferred_provider: str | None,
         fuentes: list[tuple[str, str]] | None = None,
+        contexto_libros: list[str] | None = None,
     ) -> Any:
         """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
 
@@ -1047,6 +1088,8 @@ class Chat(commands.Cog):
                         output = f"ERROR: la herramienta {name} falló"
                 if fuentes is not None and name == "web_search":
                     _collect_fuentes(output, fuentes)
+                if contexto_libros is not None and name == "buscar_libros":
+                    contexto_libros.append(output)
                 messages.append(
                     {
                         "role": "tool",
@@ -1057,6 +1100,98 @@ class Chat(commands.Cog):
 
         # Rondas agotadas: última llamada sin herramientas para forzar texto.
         return await self._ask(messages, preferred_provider, tools=None)
+
+    async def _verificar_citas(
+        self,
+        result: Any,
+        messages: list[dict[str, Any]],
+        provider: str | None,
+        contexto_libros: list[str],
+        fuentes: list[tuple[str, str]],
+        user_id: int,
+        canal: int | None,
+    ) -> Any:
+        """Verifica que las citas largas de la respuesta existan en el contexto.
+
+        - Si no hay contexto de libros o no hay citas largas, devuelve `result`
+          sin cambios.
+        - Si alguna cita no aparece en el contexto, reintenta UNA vez pidiendo
+          al modelo que use solo texto literal de los fragmentos.
+        - Si el reintento también falla, añade el aviso "⚠️ cita no verificada"
+          al texto de la respuesta.
+        - Registra el resultado en el log.
+        """
+        if not contexto_libros:
+            return result
+        contexto = "\n\n".join(contexto_libros)
+        texto = getattr(result, "text", "") or ""
+        if cita_valida(texto, contexto):
+            logger.info(
+                "Citas verificadas OK usuario=%s canal=%s",
+                user_id,
+                canal,
+            )
+            return result
+
+        logger.warning(
+            "Cita no verificada en la primera respuesta usuario=%s canal=%s; "
+            "reintentando con instrucción estricta.",
+            user_id,
+            canal,
+        )
+        # Reintento: añadir instrucción al final del prompt del sistema.
+        retry_messages = list(messages)
+        if retry_messages and retry_messages[0].get("role") == "system":
+            retry_messages[0] = {
+                "role": "system",
+                "content": (
+                    retry_messages[0].get("content", "")
+                    + "\n\nIMPORTANTE: tu respuesta anterior contenía una "
+                    "cita que NO aparece literalmente en los fragmentos "
+                    "devueltos por buscar_libros. Vuelve a responder usando "
+                    "SOLO texto literal de esos fragmentos entre comillas. "
+                    "Si no encuentras la frase exacta, dilo claramente."
+                ),
+            }
+        try:
+            retry_result = await self._run_tool_loop(
+                retry_messages,
+                provider,
+                fuentes=fuentes,
+                contexto_libros=contexto_libros,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Reintento de verificación de citas falló usuario=%s canal=%s: %s",
+                user_id,
+                canal,
+                exc,
+            )
+            retry_result = None
+
+        if retry_result is not None:
+            retry_text = getattr(retry_result, "text", "") or ""
+            if cita_valida(retry_text, contexto):
+                logger.info(
+                    "Citas verificadas OK tras reintento usuario=%s canal=%s",
+                    user_id,
+                    canal,
+                )
+                return retry_result
+            logger.warning(
+                "Cita sigue sin verificarse tras reintento usuario=%s canal=%s",
+                user_id,
+                canal,
+            )
+            result = retry_result
+
+        # Aviso final: añadir al texto de la respuesta.
+        aviso = "\n\n⚠️ cita no verificada"
+        try:
+            result.text = (getattr(result, "text", "") or "") + aviso
+        except Exception:
+            pass
+        return result
 
     async def _send_answer(
         self,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,44 @@ _MIN_BLANK_LINES = 3
 # Estado del índice en memoria.
 _bm25: BM25Okapi | None = None
 _chunks: list[tuple[str, int, str]] = []  # (libro, n_fragmento, texto)
+
+# Códigos ISO 639-1 -> nombre del idioma en español.
+_IDIOMAS_ES: dict[str, str] = {
+    "en": "inglés",
+    "es": "español",
+    "fr": "francés",
+    "de": "alemán",
+    "it": "italiano",
+    "pt": "portugués",
+    "ru": "ruso",
+    "ja": "japonés",
+    "zh": "chino",
+    "la": "latín",
+    "el": "griego",
+    "ar": "árabe",
+    "nl": "neerlandés",
+    "sv": "sueco",
+    "pl": "polaco",
+}
+
+
+def _idioma_a_espanol(codigo: str) -> str:
+    """Convierte un código de idioma (en, es, fr...) a su nombre en español.
+
+    Acepta también variantes tipo 'en-US' o 'eng'. Si no se reconoce,
+    devuelve el código tal cual.
+    """
+    if not codigo:
+        return ""
+    base = codigo.strip().lower().replace("_", "-").split("-")[0]
+    if base in _IDIOMAS_ES:
+        return _IDIOMAS_ES[base]
+    # Códigos ISO 639-2/3 frecuentes.
+    alias = {"eng": "en", "spa": "es", "fra": "fr", "fre": "fr", "deu": "de",
+             "ger": "de", "ita": "it", "por": "pt", "lat": "la"}
+    if base in alias:
+        return _IDIOMAS_ES[alias[base]]
+    return codigo.strip()
 
 
 def cargar_catalogo() -> dict[str, dict[str, str]]:
@@ -94,6 +133,107 @@ def _normalizar(texto: str) -> str:
     nfkd = unicodedata.normalize("NFKD", texto)
     sin_acentos = "".join(c for c in nfkd if not unicodedata.combining(c))
     return sin_acentos.lower()
+
+
+def norm(texto: str) -> str:
+    """Alias público de _normalizar para comparar citas con el contexto."""
+    return _normalizar(texto)
+
+
+def metadatos(f: Path, texto: str) -> dict[str, str]:
+    """Extrae título, autor e idioma de un libro.
+
+    - EPUB: metadatos Dublin Core vía ebooklib (title, creator, language).
+    - TXT: líneas "Title:", "Author:", "Language:" del encabezado de
+      Project Gutenberg. Se leen del texto ORIGINAL (antes de recortar entre
+      START y END), por eso `texto` debe ser el contenido completo del archivo.
+    - Fallback: el nombre del archivo (stem) como título.
+
+    Devuelve un dict con las claves 'titulo', 'autor', 'idioma' (siempre
+    presentes; cadena vacía si no se encontró). Nunca lanza.
+    """
+    titulo = ""
+    autor = ""
+    idioma = ""
+    try:
+        ext = f.suffix.lower()
+        if ext == ".epub":
+            try:
+                libro = epub.read_epub(str(f))
+                titulos = libro.get_metadata("DC", "title")
+                if titulos:
+                    titulo = str(titulos[0][0]).strip()
+                creadores = libro.get_metadata("DC", "creator")
+                if creadores:
+                    autor = str(creadores[0][0]).strip()
+                idiomas = libro.get_metadata("DC", "language")
+                if idiomas:
+                    idioma = str(idiomas[0][0]).strip()
+            except Exception as exc:
+                logger.warning("No se pudieron leer metadatos EPUB de %s: %s", f.name, exc)
+        elif ext == ".txt":
+            # Leer solo el encabezado (primeras ~200 líneas) del texto original.
+            cabecera = "\n".join(texto.splitlines()[:200])
+            m = re.search(r"^\s*Title:\s*(.+)$", cabecera, re.M | re.I)
+            if m:
+                titulo = m.group(1).strip()
+            m = re.search(r"^\s*Author:\s*(.+)$", cabecera, re.M | re.I)
+            if m:
+                autor = m.group(1).strip()
+            m = re.search(r"^\s*Language:\s*(.+)$", cabecera, re.M | re.I)
+            if m:
+                idioma = m.group(1).strip()
+    except Exception as exc:
+        logger.warning("Error extrayendo metadatos de %s: %s", f.name, exc)
+
+    if not titulo:
+        titulo = f.stem
+    if idioma:
+        idioma = _idioma_a_espanol(idioma)
+    return {"titulo": titulo, "autor": autor, "idioma": idioma}
+
+
+def actualizar_catalogo(nuevos: dict[str, dict[str, str]]) -> None:
+    """Fusiona `nuevos` en data/knowledge/libros/catalogo.json.
+
+    - No sobrescribe entradas existentes (usa setdefault por clave).
+    - Si el archivo no existe, lo crea.
+    - Si está mal formado, lo trata como vacío (no lanza).
+    - Solo escribe si hay cambios reales.
+    """
+    try:
+        existente: dict[str, Any] = {}
+        if _CATALOGO_PATH.is_file():
+            try:
+                data = json.loads(_CATALOGO_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    existente = data
+            except Exception as exc:
+                logger.warning("catalogo.json mal formado; se recrea: %s", exc)
+                existente = {}
+        cambios = False
+        for stem, meta in nuevos.items():
+            if stem in existente:
+                continue
+            existente[stem] = {
+                "titulo": meta.get("titulo", ""),
+                "autor": meta.get("autor", ""),
+                "idioma": meta.get("idioma", ""),
+                "descripcion": meta.get("descripcion", ""),
+            }
+            cambios = True
+        if not cambios:
+            return
+        _CATALOGO_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _CATALOGO_PATH.write_text(
+            json.dumps(existente, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        logger.info(
+            "catalogo.json actualizado con %d entradas nuevas.", len(nuevos)
+        )
+    except Exception as exc:
+        logger.warning("No se pudo actualizar catalogo.json: %s", exc)
 
 
 def _tokenizar(texto: str) -> list[str]:
@@ -215,14 +355,32 @@ def leer_archivo(f: Path) -> str:
     if ext == ".epub":
         return leer_epub(f)
     if ext == ".txt":
-        import re
-
         texto = f.read_text(encoding="utf-8", errors="ignore")
         # Recorta el bloque de licencia de Project Gutenberg si está presente.
         m = re.search(r"\*\*\* START OF .*?\*\*\*(.*?)\*\*\* END OF", texto, re.S)
         if m:
             texto = m.group(1)
         return texto
+    raise ValueError(f"Extensión no soportada: {ext}")
+
+
+def leer_archivo_con_metadatos(f: Path) -> tuple[str, dict[str, str]]:
+    """Lee un libro y devuelve (texto_plano, metadatos).
+
+    Para TXT, los metadatos se extraen del texto ORIGINAL (antes de recortar
+    entre START y END), porque el encabezado de Gutenberg está fuera del
+    bloque de contenido.
+    """
+    ext = f.suffix.lower()
+    if ext == ".epub":
+        texto = leer_epub(f)
+        return texto, metadatos(f, texto)
+    if ext == ".txt":
+        original = f.read_text(encoding="utf-8", errors="ignore")
+        meta = metadatos(f, original)
+        m = re.search(r"\*\*\* START OF .*?\*\*\*(.*?)\*\*\* END OF", original, re.S)
+        texto = m.group(1) if m else original
+        return texto, meta
     raise ValueError(f"Extensión no soportada: {ext}")
 
 
@@ -240,20 +398,24 @@ def construir_indice() -> int:
             for p in _LIBROS_DIR.iterdir()
             if p.is_file() and p.suffix.lower() in (".txt", ".epub")
         )
+        nuevos_meta: dict[str, dict[str, str]] = {}
         for ruta in rutas:
             try:
-                contenido = leer_archivo(ruta)
+                contenido, meta = leer_archivo_con_metadatos(ruta)
             except Exception as exc:
                 logger.warning(
                     "No se pudo leer %s (se omite): %s", ruta.name, exc
                 )
                 continue
+            nuevos_meta[ruta.stem] = meta
             fragmentos = _partir_en_fragmentos(contenido)
             for n, fragmento in enumerate(fragmentos, start=1):
                 chunks.append((ruta.stem, n, fragmento))
             logger.info(
                 "Libro %s: %d fragmentos indexados.", ruta.name, len(fragmentos)
             )
+        if nuevos_meta:
+            actualizar_catalogo(nuevos_meta)
         if not chunks:
             _bm25 = None
             _chunks = []
@@ -306,6 +468,38 @@ def _vecinos(indices: list[int]) -> list[int]:
         if idx + 1 < len(_chunks):
             ampliados.add(idx + 1)
     return sorted(ampliados, key=lambda i: (_chunks[i][0], _chunks[i][1]))
+
+
+def cita_valida(respuesta: str, contexto: str) -> bool:
+    """True si TODAS las citas entre comillas de >=6 palabras existen en el contexto.
+
+    - Extrae los tramos entre comillas dobles ("..."), comillas tipográficas
+      (“...”) y comillas simples ('...') de la respuesta.
+    - Ignora los tramos con menos de 6 palabras (citas cortas, nombres, etc.).
+    - Normaliza ambos textos con `norm` (minúsculas, sin acentos) y comprueba
+      que cada cita aparezca como subcadena del contexto normalizado.
+    - Si no hay citas largas, devuelve True.
+    """
+    if not respuesta:
+        return True
+    patrones = [
+        r'"([^"]{1,})"',
+        r"“([^”]{1,})”",
+        r"'([^']{1,})'",
+    ]
+    citas: list[str] = []
+    for pat in patrones:
+        for m in re.finditer(pat, respuesta):
+            cita = m.group(1).strip()
+            if len(cita.split()) >= 6:
+                citas.append(cita)
+    if not citas:
+        return True
+    ctx_norm = norm(contexto or "")
+    for cita in citas:
+        if norm(cita) not in ctx_norm:
+            return False
+    return True
 
 
 def buscar_libros(consulta: str, k: int = 6) -> str:
