@@ -1,6 +1,7 @@
 """Índice BM25 de libros locales en data/knowledge/libros/."""
 from __future__ import annotations
 
+import json
 import logging
 import unicodedata
 from pathlib import Path
@@ -13,6 +14,7 @@ from rank_bm25 import BM25Okapi
 logger = logging.getLogger(__name__)
 
 _LIBROS_DIR = Path("data/knowledge/libros")
+_CATALOGO_PATH = _LIBROS_DIR / "catalogo.json"
 _CHUNK_TARGET = 1800
 _CHUNK_MAX = 2600
 # Solapamiento entre fragmentos consecutivos para no cortar diálogos.
@@ -24,6 +26,67 @@ _MIN_BLANK_LINES = 3
 # Estado del índice en memoria.
 _bm25: BM25Okapi | None = None
 _chunks: list[tuple[str, int, str]] = []  # (libro, n_fragmento, texto)
+
+
+def cargar_catalogo() -> dict[str, dict[str, str]]:
+    """Lee data/knowledge/libros/catalogo.json si existe.
+
+    Devuelve un dict {stem: {titulo, autor, idioma, descripcion}}. Si el
+    archivo no existe o está mal formado, devuelve {} (nunca lanza).
+    """
+    try:
+        if not _CATALOGO_PATH.is_file():
+            return {}
+        data = json.loads(_CATALOGO_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            logger.warning("catalogo.json no es un objeto; se ignora.")
+            return {}
+        limpio: dict[str, dict[str, str]] = {}
+        for clave, valor in data.items():
+            if not isinstance(valor, dict):
+                continue
+            limpio[str(clave)] = {
+                "titulo": str(valor.get("titulo") or ""),
+                "autor": str(valor.get("autor") or ""),
+                "idioma": str(valor.get("idioma") or ""),
+                "descripcion": str(valor.get("descripcion") or ""),
+            }
+        return limpio
+    except Exception as exc:
+        logger.warning("No se pudo leer catalogo.json: %s", exc)
+        return {}
+
+
+def listar_libros_info() -> list[dict[str, str]]:
+    """Devuelve la info de cada libro en data/knowledge/libros/.
+
+    Cada entrada tiene al menos 'stem' (nombre del archivo sin extensión) y
+    'titulo'. Si el libro está en catalogo.json, se añaden autor, idioma y
+    descripcion. Si no, 'titulo' es el stem y los demás campos van vacíos.
+    """
+    try:
+        if not _LIBROS_DIR.is_dir():
+            return []
+        catalogo = cargar_catalogo()
+        resultado: list[dict[str, str]] = []
+        for p in sorted(_LIBROS_DIR.iterdir()):
+            if not p.is_file() or p.suffix.lower() not in (".txt", ".epub"):
+                continue
+            stem = p.stem
+            meta = catalogo.get(stem, {})
+            resultado.append(
+                {
+                    "stem": stem,
+                    "titulo": meta.get("titulo") or stem,
+                    "autor": meta.get("autor") or "",
+                    "idioma": meta.get("idioma") or "",
+                    "descripcion": meta.get("descripcion") or "",
+                }
+            )
+        return resultado
+    except OSError as exc:
+        logger.warning("No se pudo listar libros: %s", exc)
+        return []
 
 
 def _normalizar(texto: str) -> str:
@@ -228,14 +291,33 @@ def _buscar_por_cobertura(tokens: list[str], k: int) -> list[int]:
     return [idx for _, idx in candidatos[:k]]
 
 
+def _vecinos(indices: list[int]) -> list[int]:
+    """Añade el fragmento anterior y el siguiente de cada índice.
+
+    Los fragmentos vecinos dan contexto (p. ej. el inicio de un diálogo que
+    empieza en el fragmento anterior). Se deduplican y se ordenan por
+    (libro, n) para que la lectura sea coherente.
+    """
+    ampliados: set[int] = set()
+    for idx in indices:
+        ampliados.add(idx)
+        if idx - 1 >= 0:
+            ampliados.add(idx - 1)
+        if idx + 1 < len(_chunks):
+            ampliados.add(idx + 1)
+    return sorted(ampliados, key=lambda i: (_chunks[i][0], _chunks[i][1]))
+
+
 def buscar_libros(consulta: str, k: int = 6) -> str:
-    """Devuelve los k mejores fragmentos para la consulta.
+    """Devuelve los k mejores fragmentos para la consulta, con sus vecinos.
 
     Estrategia:
     1. Si la consulta tiene varios tokens, primero busca fragmentos que
        contengan TODOS los términos (cobertura completa). Esto es clave para
        diálogos entre personajes (p. ej. "Satan Beelzebub").
     2. Completa con los mejores resultados de BM25.
+    3. Añade el fragmento anterior y el siguiente de cada hit para dar
+       contexto (un diálogo puede empezar en el fragmento previo).
 
     Formato: "[libro #n] texto". Nunca lanza excepciones.
     """
@@ -268,8 +350,22 @@ def buscar_libros(consulta: str, k: int = 6) -> str:
                 if len(indices) >= k:
                     break
 
+        # 3) Añadir vecinos para dar contexto.
+        indices_con_vecinos = _vecinos(indices)
+
+        ids_devueltos = [
+            f"{_chunks[i][0]}#{_chunks[i][1]}" for i in indices_con_vecinos
+        ]
+        logger.info(
+            "buscar_libros consulta=%r k=%d hits=%d ids=%s",
+            consulta,
+            k,
+            len(indices_con_vecinos),
+            ", ".join(ids_devueltos),
+        )
+
         partes: list[str] = []
-        for idx in indices[:k]:
+        for idx in indices_con_vecinos:
             libro, n, texto = _chunks[idx]
             partes.append(f"[{libro} #{n}] {texto.strip()}")
         return "\n\n".join(partes)

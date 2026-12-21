@@ -16,7 +16,7 @@ from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
-from ai.knowledge import buscar_libros, construir_indice
+from ai.knowledge import buscar_libros, construir_indice, listar_libros_info
 from ai.social_feeds import fuentes_sociales
 from ai.web_search import (
     buscar_web,
@@ -405,17 +405,40 @@ def _format_search_fallback(items: list[dict[str, Any]]) -> str:
 
 def _listar_libros() -> list[str]:
     """Devuelve los nombres (sin extensión) de los libros en data/knowledge/libros/."""
-    try:
-        libros_dir = Path("data/knowledge/libros")
-        if not libros_dir.is_dir():
-            return []
-        return sorted(
-            p.stem
-            for p in libros_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in (".txt", ".epub")
-        )
-    except OSError:
-        return []
+    return [info["stem"] for info in listar_libros_info()]
+
+
+def _format_libros_block() -> str:
+    """Construye el bloque de libros disponibles para el system prompt.
+
+    Usa catalogo.json (título, autor, idioma, descripción) si existe; si un
+    libro no está en el catálogo, muestra solo el nombre del archivo.
+    """
+    libros = listar_libros_info()
+    if not libros:
+        return ""
+    lineas = ["Libros locales disponibles:"]
+    for info in libros:
+        stem = info["stem"]
+        titulo = info["titulo"]
+        autor = info["autor"]
+        idioma = info["idioma"]
+        descripcion = info["descripcion"]
+        if titulo and titulo != stem:
+            cabecera = f"- {titulo} (archivo: {stem})"
+        else:
+            cabecera = f"- {stem}"
+        extras: list[str] = []
+        if autor:
+            extras.append(f"autor: {autor}")
+        if idioma:
+            extras.append(f"idioma: {idioma}")
+        if extras:
+            cabecera += " — " + "; ".join(extras)
+        if descripcion:
+            cabecera += f". {descripcion}"
+        lineas.append(cabecera)
+    return "\n".join(lineas)
 
 
 def _build_messages(
@@ -423,13 +446,12 @@ def _build_messages(
     web_context: str,
     chart_prompt: bool,
 ) -> list[dict[str, Any]]:
-    libros = _listar_libros()
     libros_block = ""
-    if libros:
+    libros_info_block = _format_libros_block()
+    if libros_info_block:
         libros_block = (
-            "Libros locales disponibles: "
-            + ", ".join(libros)
-            + ".\n"
+            libros_info_block
+            + "\n"
             "Reglas de libros:\n"
             "- Si la pregunta menciona 'el libro', 'los libros' o algo de esos "
             "libros, usa buscar_libros y NO web_search.\n"
@@ -437,7 +459,16 @@ def _build_messages(
             "el idioma del libro.\n"
             "- Cita el libro y el fragmento (p. ej. '[Paradise Lost #3]').\n"
             "- Parafrasea; no reproduzcas pasajes largos.\n"
-            "- Si no hay coincidencias, dilo claramente."
+            "- Al responder sobre libros, primero cita entre comillas la frase "
+            "clave del fragmento (máx. 25 palabras) y luego explícala en "
+            "español.\n"
+            "- La construcción 'X spake, and Y answer'd' significa que X "
+            "habla e Y responde; úsala para identificar quién dice qué.\n"
+            "- Antes de decir que no hay información, relee TODOS los "
+            "fragmentos recibidos (incluidos los vecinos) y, si no bastan, "
+            "haz una segunda búsqueda con otras palabras clave.\n"
+            "- Si tras la segunda búsqueda sigue sin haber coincidencias, "
+            "dilo claramente."
         )
     system_parts = [
         settings.chat_system_prompt,
