@@ -195,6 +195,10 @@ class Settings:
         default_factory=lambda: os.getenv("GROQ_API_KEY", ""), repr=False
     )
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    # Modelo de Groq usado por el router del chatbot (p. ej. openai/gpt-oss-120b).
+    groq_chat_model: str = os.getenv(
+        "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
+    )
 
     openrouter_base_url: str = os.getenv(
         "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
