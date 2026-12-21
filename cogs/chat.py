@@ -844,9 +844,19 @@ class Chat(commands.Cog):
     ) -> Any:
         if self.session is None or self.chain is None:
             raise AIError("Sesión no inicializada")
+        # El router puede pedir Groq con un modelo concreto (GROQ_CHAT_MODEL).
+        model_override = (
+            settings.groq_chat_model
+            if preferred_provider == "groq"
+            else None
+        )
         return await asyncio.wait_for(
             self.chain.ask(
-                messages, self.session, preferred_provider, tools=tools
+                messages,
+                self.session,
+                preferred_provider,
+                tools=tools,
+                model_override=model_override,
             ),
             timeout=settings.ai_timeout_seconds * 2 + 5,
         )

@@ -203,6 +203,7 @@ class AIChain:
         session: aiohttp.ClientSession,
         preferred_provider: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        model_override: str | None = None,
     ) -> AIResult:
         """Prueba las entradas en orden. Lanza AIError si todas fallan.
 
@@ -220,8 +221,27 @@ class AIChain:
         for entry in ordered:
             if self._is_skipped(entry):
                 continue
+            # Si el llamador pide un modelo concreto para el proveedor
+            # preferido, se usa solo en esa entrada (no en los respaldos).
+            effective_entry = entry
+            if (
+                model_override
+                and preferred_provider
+                and entry.provider == preferred_provider.strip().lower()
+            ):
+                effective_entry = AIEntry(
+                    provider=entry.provider,
+                    base_url=entry.base_url,
+                    api_key=entry.api_key,
+                    model=model_override,
+                    failures=entry.failures,
+                    skip_until=entry.skip_until,
+                    disabled=entry.disabled,
+                )
             try:
-                result = await self._ask_entry(entry, messages, session, tools)
+                result = await self._ask_entry(
+                    effective_entry, messages, session, tools
+                )
             except _PermanentError as exc:
                 self._disable(entry, str(exc))
                 continue
@@ -237,16 +257,18 @@ class AIChain:
                 self._record_failure(entry)
                 continue
             self._record_success(entry)
-            self.last_provider = entry.provider
-            self.last_model = entry.model
+            self.last_provider = effective_entry.provider
+            self.last_model = effective_entry.model
             record_usage(
-                entry.provider,
+                effective_entry.provider,
                 result.prompt_tokens,
                 result.completion_tokens,
                 result.cost_usd,
             )
             logger.info(
-                "IA: respondió %s en %.2fs", entry.label, result.elapsed_s
+                "IA: respondió %s en %.2fs",
+                effective_entry.label,
+                result.elapsed_s,
             )
             return result
 
