@@ -380,6 +380,18 @@ def _estimate_cost(
     ) / 1_000_000
 
 
+def _mask_key(key: str) -> str:
+    """Enmascara una API key para el log: primeros 4, últimos 2 y longitud.
+
+    Nunca devuelve la key completa. Si es muy corta, solo indica la longitud.
+    """
+    if not key:
+        return "(vacía)"
+    if len(key) <= 6:
+        return f"*** (len={len(key)})"
+    return f"{key[:4]}…{key[-2:]} (len={len(key)})"
+
+
 def _parse_retry_after(value: str | None) -> int | None:
     if not value:
         return None
@@ -390,45 +402,59 @@ def _parse_retry_after(value: str | None) -> int | None:
 
 
 def _build_entries() -> list[AIEntry]:
-    """Construye las entradas a partir de la configuración."""
+    """Construye las entradas a partir de la configuración.
+
+    Registra en el log, por cada proveedor, el base_url, la variable de
+    entorno usada y la key enmascarada (nunca la key completa). Si falta la
+    key, emite un WARNING claro y omite el proveedor.
+    """
     entries: list[AIEntry] = []
     for raw in settings.ai_providers:
         provider = raw.strip().lower()
         if not provider:
             continue
         if provider == "groq":
-            if not settings.groq_api_key:
-                continue
-            entries.append(
-                AIEntry(
-                    provider="groq",
-                    base_url=settings.groq_base_url,
-                    api_key=settings.groq_api_key,
-                    model=settings.groq_model,
-                )
-            )
+            env_var = "GROQ_API_KEY"
+            api_key = settings.groq_api_key
+            base_url = settings.groq_base_url
+            model = settings.groq_model
         elif provider == "openrouter":
-            if not settings.openrouter_api_key:
-                continue
-            entries.append(
-                AIEntry(
-                    provider="openrouter",
-                    base_url=settings.openrouter_base_url,
-                    api_key=settings.openrouter_api_key,
-                    model=settings.openrouter_model,
-                )
-            )
+            env_var = "OPENROUTER_API_KEY"
+            api_key = settings.openrouter_api_key
+            base_url = settings.openrouter_base_url
+            model = settings.openrouter_model
         elif provider == "deepseek":
-            if not settings.deepseek_api_key:
-                continue
-            entries.append(
-                AIEntry(
-                    provider="deepseek",
-                    base_url=settings.deepseek_base_url,
-                    api_key=settings.deepseek_api_key,
-                    model=settings.deepseek_model,
-                )
-            )
+            env_var = "DEEPSEEK_API_KEY"
+            api_key = settings.deepseek_api_key
+            base_url = settings.deepseek_base_url
+            model = settings.deepseek_model
         else:
             logger.warning("IA: proveedor desconocido en AI_PROVIDERS: %r", raw)
+            continue
+
+        if not api_key or not api_key.strip():
+            logger.warning(
+                "IA: %s omitido: falta %s (vacía o no definida). "
+                "No se intentarán llamadas a este proveedor.",
+                provider,
+                env_var,
+            )
+            continue
+
+        logger.info(
+            "IA: proveedor %s configurado · base_url=%s · env=%s · key=%s · model=%s",
+            provider,
+            base_url,
+            env_var,
+            _mask_key(api_key),
+            model,
+        )
+        entries.append(
+            AIEntry(
+                provider=provider,
+                base_url=base_url,
+                api_key=api_key,
+                model=model,
+            )
+        )
     return entries
