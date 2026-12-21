@@ -146,6 +146,57 @@ def _is_admin(interaction: discord.Interaction) -> bool:
     return bool(perms and perms.administrator)
 
 
+def quitar_tablas(texto: str) -> str:
+    """Elimina tablas markdown (Discord no las renderiza).
+
+    Detecta bloques de líneas que contienen `|` y una fila separadora
+    (`---` / `:---:`), y los sustituye por una lista simple de filas
+    separadas por ` · ` para conservar la información.
+    """
+    if not texto or "|" not in texto:
+        return texto
+    lines = texto.splitlines()
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        # ¿Es una fila de tabla? Debe contener '|' y no ser un bloque de código.
+        if "|" in line and not line.lstrip().startswith("```"):
+            # Buscar la fila separadora justo debajo.
+            if i + 1 < n and _is_table_separator(lines[i + 1]):
+                # Saltar cabecera + separador y convertir el resto de filas.
+                i += 2
+                while i < n and "|" in lines[i] and lines[i].strip():
+                    cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                    cells = [c for c in cells if c]
+                    if cells:
+                        out.append("• " + " · ".join(cells))
+                    i += 1
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def _is_table_separator(line: str) -> bool:
+    """True si la línea es la separadora de una tabla markdown."""
+    stripped = line.strip()
+    if "|" not in stripped:
+        return False
+    cells = [c.strip() for c in stripped.strip("|").split("|")]
+    if not cells:
+        return False
+    for c in cells:
+        if not c:
+            return False
+        if not set(c) <= set("-: "):
+            return False
+        if "-" not in c:
+            return False
+    return True
+
+
 def _split_message(text: str) -> list[str]:
     """Trocea un texto largo en chunks que caben en un mensaje de Discord."""
     if len(text) <= _MAX_MESSAGE_CHARS:
@@ -232,6 +283,13 @@ def _build_messages(
         "en internet: si necesitas datos actuales o no estás seguro, úsala. "
         "Si la herramienta devuelve un ERROR, dile al usuario qué falló y "
         "responde con lo que sabes, avisando que puede estar desactualizado.",
+        "Reglas de formato para Discord:\n"
+        "- No uses tablas markdown (Discord no las renderiza).\n"
+        "- Resume en párrafos cortos o, como máximo, 5 viñetas.\n"
+        "- Al final, lista las fuentes como URLs entre < > (por ejemplo "
+        "<https://ejemplo.com>).\n"
+        "- No afirmes que la búsqueda es exhaustiva ni que cubriste toda la "
+        "información disponible.",
     ]
     if web_context:
         # Recortar el contexto web para no inflar el prompt.
@@ -764,6 +822,8 @@ class Chat(commands.Cog):
         # Siempre extraer el bloque ```chart``` para que no se filtre al texto,
         # aunque las gráficas estén desactivadas.
         answer, spec = extract_chart_spec(answer)
+        # Discord no renderiza tablas markdown: convertirlas antes de enviar.
+        answer = quitar_tablas(answer)
         if spec is not None and settings.chat_charts_enabled:
             chart_path = await render_chart(spec)
         chunks = _split_message(answer)
