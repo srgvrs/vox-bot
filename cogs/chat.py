@@ -134,7 +134,19 @@ TOOLS: list[dict[str, Any]] = [
 
 
 async def _buscar_libros_tool(consulta: str, k: int = 6) -> str:
-    """Wrapper async de buscar_libros (que es síncrona)."""
+    """Wrapper async de buscar_libros (que es síncrona).
+
+    Devuelve solo el texto; los ids principales se recogen aparte en
+    `_run_tool_loop` mediante `_buscar_libros_con_ids`.
+    """
+    texto, _ = await asyncio.to_thread(buscar_libros, consulta, k)
+    return texto
+
+
+async def _buscar_libros_con_ids(
+    consulta: str, k: int = 6
+) -> tuple[str, list[str]]:
+    """Igual que `_buscar_libros_tool` pero devuelve también los ids principales."""
     return await asyncio.to_thread(buscar_libros, consulta, k)
 
 
@@ -381,27 +393,14 @@ def _collect_fuentes(
             fuentes.append((title or url, url))
 
 
-def _collect_fragment_ids(tool_output: str, ids: list[str]) -> None:
-    """Extrae los ids 'libro #n' de los encabezados devueltos por buscar_libros.
-
-    El formato de la herramienta es: "[libro #n] texto". Se conserva el orden
-    de aparición y se deduplica.
-    """
-    if not tool_output or tool_output.startswith("ERROR:"):
-        return
-    for m in re.finditer(r"\[([^\[\]]+?)\s+#(\d+)\]", tool_output):
-        libro = m.group(1).strip()
-        n = m.group(2)
-        fid = f"{libro} #{n}"
-        if fid not in ids:
-            ids.append(fid)
-
-
 def _format_fragment_ids(ids: list[str]) -> str:
-    """Construye la línea 'Fuentes: libro #n, #m, ...' (máx. 5 ids)."""
+    """Construye la línea 'Fuentes: Título #n, #m, ...' (máx. 3 ids).
+
+    `ids` ya viene ordenado de mayor a menor score y con el título real del
+    libro. Se agrupan por libro conservando el orden de aparición.
+    """
     if not ids:
         return ""
-    # Agrupar por libro conservando el orden de aparición.
     por_libro: dict[str, list[str]] = {}
     for fid in ids:
         libro, _, n = fid.rpartition(" #")
@@ -409,9 +408,9 @@ def _format_fragment_ids(ids: list[str]) -> str:
     partes: list[str] = []
     total = 0
     for libro, nums in por_libro.items():
-        if total >= 5:
+        if total >= 3:
             break
-        nums_mostrados = nums[: 5 - total]
+        nums_mostrados = nums[: 3 - total]
         total += len(nums_mostrados)
         partes.append(f"{libro} " + ", ".join(f"#{n}" for n in nums_mostrados))
     return "Fuentes: " + ", ".join(partes)
@@ -509,9 +508,15 @@ def _build_messages(
             "habla e Y responde; úsala para identificar quién dice qué.\n"
             "- Antes de decir que no hay información, relee TODOS los "
             "fragmentos recibidos (incluidos los vecinos) y, si no bastan, "
-            "haz una segunda búsqueda con otras palabras clave.\n"
-            "- Si tras la segunda búsqueda sigue sin haber coincidencias, "
-            "dilo claramente.\n"
+            "reintenta buscar_libros con otras palabras clave (sinónimos, "
+            "nombres alternativos, términos del contexto) antes de afirmar "
+            "que un dato no está.\n"
+            "- Si tras el reintento sigue sin haber coincidencias, di "
+            "exactamente: 'en los fragmentos que consulté no aparece'. "
+            "NUNCA digas que leíste el libro completo ni que el dato no "
+            "está en el libro: solo viste los fragmentos recibidos.\n"
+            "- Si la pregunta tiene varias partes, responde con una línea o "
+            "viñeta por parte, empezando por el dato concreto.\n"
             "- NUNCA cites ni parafrasees un libro local sin haber llamado "
             "antes a buscar_libros en esta misma petición.\n"
             "- Toda cita entre comillas debe copiarse LITERALMENTE del "
@@ -1125,7 +1130,16 @@ class Chat(commands.Cog):
                     output = f"ERROR: herramienta desconocida {name!r}"
                 else:
                     try:
-                        output = await handler(**args)
+                        if name == "buscar_libros":
+                            output, ids_principales = await _buscar_libros_con_ids(
+                                **args
+                            )
+                            if fragment_ids is not None:
+                                for fid in ids_principales:
+                                    if fid not in fragment_ids:
+                                        fragment_ids.append(fid)
+                        else:
+                            output = await handler(**args)
                     except Exception as exc:
                         logger.exception(
                             "Handler %s falló: %s", name, exc
@@ -1135,8 +1149,6 @@ class Chat(commands.Cog):
                     _collect_fuentes(output, fuentes)
                 if contexto_libros is not None and name == "buscar_libros":
                     contexto_libros.append(output)
-                if fragment_ids is not None and name == "buscar_libros":
-                    _collect_fragment_ids(output, fragment_ids)
                 messages.append(
                     {
                         "role": "tool",

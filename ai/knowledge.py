@@ -529,25 +529,41 @@ def cita_valida(respuesta: str, contexto: str) -> bool:
     return True
 
 
-def buscar_libros(consulta: str, k: int = 6) -> str:
-    """Devuelve los k mejores fragmentos para la consulta, con sus vecinos.
+def _titulo_libro(stem: str) -> str:
+    """Devuelve el título real del libro (catálogo) o el stem si no hay."""
+    try:
+        catalogo = cargar_catalogo()
+        titulo = catalogo.get(stem, {}).get("titulo") or ""
+        return titulo or stem
+    except Exception:
+        return stem
+
+
+def buscar_libros(consulta: str, k: int = 6) -> tuple[str, list[str]]:
+    """Devuelve (texto, ids_principales) para la consulta.
+
+    - `texto`: los k mejores fragmentos + sus vecinos, en formato
+      "[libro #n] texto".
+    - `ids_principales`: los k mejores hits por score (SIN vecinos),
+      ordenados de mayor a menor score, máximo 3, con el título real del
+      libro. Formato: "Título #n".
 
     Estrategia:
     1. Si la consulta tiene varios tokens, primero busca fragmentos que
-       contengan TODOS los términos (cobertura completa). Esto es clave para
-       diálogos entre personajes (p. ej. "Satan Beelzebub").
-    2. Completa con los mejores resultados de BM25.
+       contengan TODOS los términos (cobertura completa).
+    2. Completa con los mejores resultados de BM25 (con boost x3 si el
+       fragmento contiene la frase completa de la consulta normalizada).
     3. Añade el fragmento anterior y el siguiente de cada hit para dar
-       contexto (un diálogo puede empezar en el fragmento previo).
+       contexto.
 
-    Formato: "[libro #n] texto". Nunca lanza excepciones.
+    Nunca lanza excepciones.
     """
     try:
         if _bm25 is None or not _chunks:
-            return "ERROR: no hay libros indexados."
+            return "ERROR: no hay libros indexados.", []
         tokens = _tokenizar(consulta or "")
         if not tokens:
-            return "ERROR: consulta vacía."
+            return "ERROR: consulta vacía.", []
         k = max(1, min(int(k), len(_chunks)))
 
         indices: list[int] = []
@@ -561,10 +577,10 @@ def buscar_libros(consulta: str, k: int = 6) -> str:
 
         # 2) Rellenar con BM25 hasta k, con boost x3 si el fragmento contiene
         #    la frase completa de la consulta normalizada (2+ palabras).
+        scores = _bm25.get_scores(tokens)
         if len(indices) < k:
             frase = norm(consulta or "")
             usar_boost = len(frase.split()) >= 2
-            scores = _bm25.get_scores(tokens)
             if usar_boost:
                 for i, texto_norm in enumerate(_chunks_norm):
                     if frase in texto_norm:
@@ -579,6 +595,13 @@ def buscar_libros(consulta: str, k: int = 6) -> str:
                 if len(indices) >= k:
                     break
 
+        # Principales: los k hits ordenados por score descendente (sin vecinos).
+        principales = sorted(indices, key=lambda i: scores[i], reverse=True)
+        ids_principales: list[str] = []
+        for idx in principales[:3]:
+            libro, n, _ = _chunks[idx]
+            ids_principales.append(f"{_titulo_libro(libro)} #{n}")
+
         # 3) Añadir vecinos para dar contexto.
         indices_con_vecinos = _vecinos(indices)
 
@@ -586,18 +609,19 @@ def buscar_libros(consulta: str, k: int = 6) -> str:
             f"{_chunks[i][0]}#{_chunks[i][1]}" for i in indices_con_vecinos
         ]
         logger.info(
-            "buscar_libros consulta=%r k=%d hits=%d ids=%s",
+            "buscar_libros consulta=%r k=%d hits=%d ids=%s principales=%s",
             consulta,
             k,
             len(indices_con_vecinos),
             ", ".join(ids_devueltos),
+            ", ".join(ids_principales),
         )
 
         partes: list[str] = []
         for idx in indices_con_vecinos:
             libro, n, texto = _chunks[idx]
             partes.append(f"[{libro} #{n}] {texto.strip()}")
-        return "\n\n".join(partes)
+        return "\n\n".join(partes), ids_principales
     except Exception as exc:
         logger.exception("Error en buscar_libros: %s", exc)
-        return f"ERROR: {exc}"
+        return f"ERROR: {exc}", []
