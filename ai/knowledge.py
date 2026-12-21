@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup
-from ebooklib import epub
+from ebooklib import ITEM_DOCUMENT, epub
 from rank_bm25 import BM25Okapi
 
 logger = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ def leer_epub(ruta: Path) -> str:
     """Extrae el texto de un EPUB (p, h1, h2, h3, li) unido con doble salto."""
     libro = epub.read_epub(str(ruta))
     partes: list[str] = []
-    for item in libro.get_items_of_type(epub.ITEM_DOCUMENT):
+    for item in libro.get_items_of_type(ITEM_DOCUMENT):
         try:
             contenido = item.get_content()
         except Exception as exc:
