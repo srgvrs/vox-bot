@@ -18,6 +18,7 @@ from discord.ext import commands
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
 from ai.knowledge import (
+    biblioteca_activa,
     buscar_libros,
     cita_valida,
     construir_indice,
@@ -41,6 +42,108 @@ logger = logging.getLogger(__name__)
 # --- Function calling ------------------------------------------------------
 
 # Herramientas expuestas al modelo (formato OpenAI / DeepSeek).
+# `buscar_libros` se añade solo si la biblioteca local está activada.
+_TOOL_WEB_SEARCH: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": (
+            "Busca información actual en internet (noticias, cambios "
+            "recientes, eventos, versiones). NO la uses para libros o "
+            "textos locales: para eso usa buscar_libros."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Consulta de búsqueda en español",
+                },
+                "periodo": {
+                    "type": "string",
+                    "enum": ["d", "w", "m", "y"],
+                    "description": (
+                        "Antigüedad máxima de los resultados: "
+                        "d=día, w=semana, m=mes (por defecto), y=año"
+                    ),
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+_TOOL_FUENTES_SOCIALES: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "fuentes_sociales",
+        "description": (
+            "Publicaciones recientes de comunidades y canales oficiales "
+            "de un juego o tema (Reddit, YouTube)"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tema": {
+                    "type": "string",
+                    "description": "Tema o juego (p. ej. 'arknights')",
+                }
+            },
+            "required": ["tema"],
+        },
+    },
+}
+
+_TOOL_BUSCAR_LIBROS: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "buscar_libros",
+        "description": (
+            "Busca pasajes en los libros locales (por ejemplo Paradise "
+            "Lost, en inglés). Úsala SIEMPRE que el usuario diga 'en el "
+            "libro' o 'en los libros', o pregunte por personajes, escenas "
+            "o citas de esos libros. Escribe la consulta en el idioma del "
+            "libro (inglés para Paradise Lost) con palabras clave "
+            "concretas, aunque el usuario pregunte en español. "
+            "IMPORTANTE: si la pregunta involucra a DOS personajes "
+            "(p. ej. 'qué le dice Satan a Beelzebub'), incluye AMBOS "
+            "nombres en la consulta (p. ej. 'Satan Beelzebub') para que "
+            "la búsqueda encuentre fragmentos donde aparezcan juntos. "
+            "Si la primera búsqueda no da resultados útiles, prueba con "
+            "variantes (sinónimos, nombres alternativos, palabras clave "
+            "del contexto) antes de rendirte."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "consulta": {
+                    "type": "string",
+                    "description": (
+                        "Consulta con palabras clave en el idioma del libro. "
+                        "Incluye todos los nombres propios relevantes."
+                    ),
+                },
+                "k": {
+                    "type": "integer",
+                    "description": "Número de fragmentos a devolver (por defecto 6)",
+                    "default": 6,
+                },
+            },
+            "required": ["consulta"],
+        },
+    },
+}
+
+
+def _tools_para_peticion() -> list[dict[str, Any]]:
+    """Devuelve la lista de herramientas según el estado de la biblioteca."""
+    tools = [_TOOL_WEB_SEARCH, _TOOL_FUENTES_SOCIALES]
+    if biblioteca_activa():
+        tools.append(_TOOL_BUSCAR_LIBROS)
+    return tools
+
+
+# Compatibilidad: lista completa (todas las herramientas).
 TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -488,7 +591,7 @@ def _build_messages(
     chart_prompt: bool,
 ) -> list[dict[str, Any]]:
     libros_block = ""
-    libros_info_block = _format_libros_block()
+    libros_info_block = _format_libros_block() if biblioteca_activa() else ""
     if libros_info_block:
         libros_block = (
             libros_info_block
@@ -606,11 +709,17 @@ class Chat(commands.Cog):
             self._owns_session = True
         if self.chain is None:
             self.chain = AIChain()
-        try:
-            total = await asyncio.to_thread(construir_indice)
-            logger.info("Índice de libros construido al arrancar: %d fragmentos.", total)
-        except Exception as exc:
-            logger.warning("No se pudo construir el índice de libros: %s", exc)
+        if biblioteca_activa():
+            try:
+                total = await asyncio.to_thread(construir_indice)
+                logger.info(
+                    "Índice de libros construido al arrancar: %d fragmentos.",
+                    total,
+                )
+            except Exception as exc:
+                logger.warning("No se pudo construir el índice de libros: %s", exc)
+        else:
+            logger.info("Biblioteca local desactivada al arrancar; no se indexa.")
 
     async def cog_unload(self) -> None:
         if self._owns_session and self.session is not None:
@@ -679,6 +788,10 @@ class Chat(commands.Cog):
         _last_ask[message.author.id] = time.monotonic()
         _bump_daily()
 
+        logger.info(
+            "Biblioteca: %s",
+            "activada" if biblioteca_activa() else "desactivada",
+        )
         logger.info(
             "Pregunta (mención) usuario=%s canal=%s: %s",
             message.author.id,
@@ -893,6 +1006,10 @@ class Chat(commands.Cog):
         _bump_daily()
 
         logger.info(
+            "Biblioteca: %s",
+            "activada" if biblioteca_activa() else "desactivada",
+        )
+        logger.info(
             "Pregunta (/preguntar) usuario=%s canal=%s: %s",
             interaction.user.id,
             interaction.channel_id,
@@ -1092,12 +1209,13 @@ class Chat(commands.Cog):
         """
         import json as _json
 
-        tool_names = [t["function"]["name"] for t in TOOLS]
+        tools = _tools_para_peticion()
+        tool_names = [t["function"]["name"] for t in tools]
         logger.info("Herramientas enviadas al modelo: %s", ", ".join(tool_names))
 
         for _round in range(_MAX_TOOL_ROUNDS):
             result = await self._ask(
-                messages, preferred_provider, tools=TOOLS
+                messages, preferred_provider, tools=tools
             )
             tool_calls = getattr(result, "tool_calls", None)
             if not tool_calls:
@@ -1180,7 +1298,7 @@ class Chat(commands.Cog):
           al texto de la respuesta.
         - Registra el resultado en el log.
         """
-        if not contexto_libros:
+        if not biblioteca_activa() or not contexto_libros:
             return result
         contexto = "\n\n".join(contexto_libros)
         texto = getattr(result, "text", "") or ""
@@ -1281,7 +1399,7 @@ class Chat(commands.Cog):
             fuentes_block = _format_fuentes(fuentes)
             if fuentes_block:
                 answer = f"{answer}\n\n{fuentes_block}"
-        if fragment_ids:
+        if fragment_ids and biblioteca_activa():
             ids_block = _format_fragment_ids(fragment_ids)
             if ids_block:
                 answer = f"{answer}\n\n{ids_block}"

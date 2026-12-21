@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ai.knowledge import construir_indice
+from ai.knowledge import biblioteca_activa, construir_indice, set_biblioteca
 from config import settings
 from utils.errors import count_last_hour
 
@@ -259,6 +259,56 @@ class Admin(commands.Cog):
             inline=False,
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="biblioteca",
+        description="Activa, desactiva o consulta la biblioteca local (solo admins)",
+    )
+    @app_commands.describe(accion="on, off o estado")
+    @app_commands.choices(
+        accion=[
+            app_commands.Choice(name="on", value="on"),
+            app_commands.Choice(name="off", value="off"),
+            app_commands.Choice(name="estado", value="estado"),
+        ]
+    )
+    async def biblioteca(
+        self,
+        interaction: discord.Interaction,
+        accion: app_commands.Choice[str],
+    ) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+        valor = accion.value
+        if valor == "on":
+            set_biblioteca(True)
+            await interaction.response.defer(ephemeral=True)
+            try:
+                total = await asyncio.to_thread(construir_indice)
+                await interaction.followup.send(
+                    f"Biblioteca **activada**. Índice: {total} fragmentos.",
+                    ephemeral=True,
+                )
+            except Exception as exc:
+                logger.exception("Error indexando tras activar biblioteca: %s", exc)
+                await interaction.followup.send(
+                    f"Biblioteca activada, pero falló el índice: {exc}",
+                    ephemeral=True,
+                )
+            return
+        if valor == "off":
+            set_biblioteca(False)
+            await interaction.response.send_message(
+                "Biblioteca **desactivada**.", ephemeral=True
+            )
+            return
+        estado = "activada" if biblioteca_activa() else "desactivada"
+        await interaction.response.send_message(
+            f"Biblioteca local: **{estado}**.", ephemeral=True
+        )
 
     @app_commands.command(
         name="reindexar",

@@ -11,6 +11,7 @@ logs/
 data/
 data/knowledge/libros/
 data/index/
+data/estado.json
 .aider*
 !.aider.conf.yml
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 _LIBROS_DIR = Path("data/knowledge/libros")
 _CATALOGO_PATH = _LIBROS_DIR / "catalogo.json"
+_ESTADO_PATH = Path("data/estado.json")
 _CHUNK_TARGET = 1800
 _CHUNK_MAX = 2600
 # Solapamiento entre fragmentos consecutivos para no cortar diálogos.
@@ -66,6 +68,45 @@ def _idioma_a_espanol(codigo: str) -> str:
     if base in alias:
         return _IDIOMAS_ES[alias[base]]
     return codigo.strip()
+
+
+def biblioteca_activa() -> bool:
+    """True si la biblioteca local está activada.
+
+    Lee data/estado.json (clave "biblioteca"). Si el archivo no existe o
+    falla, usa la variable de entorno BIBLIOTECA_ACTIVA (default "1").
+    """
+    try:
+        if _ESTADO_PATH.is_file():
+            data = json.loads(_ESTADO_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "biblioteca" in data:
+                return bool(data["biblioteca"])
+    except Exception as exc:
+        logger.warning("No se pudo leer estado.json: %s", exc)
+    env = os.getenv("BIBLIOTECA_ACTIVA", "1").strip().lower()
+    return env not in ("0", "false", "no", "off", "")
+
+
+def set_biblioteca(valor: bool) -> None:
+    """Guarda el estado de la biblioteca en data/estado.json."""
+    try:
+        existente: dict[str, Any] = {}
+        if _ESTADO_PATH.is_file():
+            try:
+                data = json.loads(_ESTADO_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    existente = data
+            except Exception:
+                existente = {}
+        existente["biblioteca"] = bool(valor)
+        _ESTADO_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _ESTADO_PATH.write_text(
+            json.dumps(existente, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        logger.info("Biblioteca local %s.", "activada" if valor else "desactivada")
+    except Exception as exc:
+        logger.warning("No se pudo guardar estado.json: %s", exc)
 
 
 def cargar_catalogo() -> dict[str, dict[str, str]]:
