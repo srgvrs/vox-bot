@@ -26,6 +26,14 @@ _DEFAULT_RETRY_AFTER_S = 60
 _CIRCUIT_FAILURES = 3
 _CIRCUIT_SECONDS = 300
 
+# Tope de tokens de salida para las respuestas del chat. Configurable en un
+# solo lugar. Los modelos de razonamiento (p. ej. openai/gpt-oss-* en Groq)
+# cuentan sus tokens internos contra este límite, por eso es holgado.
+CHAT_MAX_TOKENS = 1500
+
+# Modelos de Groq que son de razonamiento y aceptan `reasoning_effort`.
+_GROQ_REASONING_PREFIXES = ("openai/gpt-oss-",)
+
 # Nombres legibles para mostrar en el pie de los embeds.
 _PROVIDER_LABELS = {
     "groq": "Groq",
@@ -119,6 +127,8 @@ class AIResult:
     raw_message: dict[str, Any] | None = None
     # Lista de tool_calls si el modelo pidió herramientas; None si no.
     tool_calls: list[dict[str, Any]] | None = None
+    # True si la respuesta se truncó por límite de tokens (finish_reason=length).
+    truncated: bool = False
 
 
 @dataclass
@@ -249,13 +259,25 @@ class AIChain:
         session: aiohttp.ClientSession,
         tools: list[dict[str, Any]] | None = None,
     ) -> AIResult:
-        """Una llamada con un reintento ante timeout/5xx."""
+        """Una llamada con un reintento ante timeout/5xx.
+
+        Si la respuesta se trunca por límite de tokens (finish_reason=length),
+        se reintenta una vez con el doble de max_tokens. Si vuelve a truncarse,
+        se devuelve marcada con `truncated=True`.
+        """
         last_exc: Exception | None = None
+        max_tokens = CHAT_MAX_TOKENS
         for attempt in range(2):
             start = time.monotonic()
             try:
-                text, usage, raw_message, tool_calls = await _post_chat(
-                    entry, messages, session, tools
+                (
+                    text,
+                    usage,
+                    raw_message,
+                    tool_calls,
+                    finish_reason,
+                ) = await _post_chat(
+                    entry, messages, session, tools, max_tokens=max_tokens
                 )
             except _PermanentError:
                 raise
@@ -267,6 +289,24 @@ class AIChain:
                     await asyncio.sleep(1.0)
                     continue
                 raise
+            logger.info(
+                "IA: %s finish_reason=%s completion_tokens=%d max_tokens=%d",
+                entry.label,
+                finish_reason,
+                usage[1],
+                max_tokens,
+            )
+            truncated = finish_reason == "length"
+            if truncated and attempt == 0:
+                # Reintentar una vez con el doble de tokens.
+                max_tokens = CHAT_MAX_TOKENS * 2
+                logger.warning(
+                    "IA: %s respuesta truncada (finish_reason=length); "
+                    "reintentando con max_tokens=%d",
+                    entry.label,
+                    max_tokens,
+                )
+                continue
             return AIResult(
                 text=text,
                 provider=entry.provider,
@@ -280,6 +320,7 @@ class AIChain:
                 cost_usd=_estimate_cost(entry.model, usage[0], usage[1]),
                 raw_message=raw_message,
                 tool_calls=tool_calls,
+                truncated=truncated,
             )
         raise _TransientError(str(last_exc) if last_exc else "fallo desconocido")
 
@@ -300,22 +341,41 @@ class _TransientError(Exception):
     """Timeout, 5xx o error de red."""
 
 
+def _is_groq_reasoning_model(entry: AIEntry) -> bool:
+    """True si es un modelo de razonamiento de Groq (openai/gpt-oss-*)."""
+    if entry.provider != "groq":
+        return False
+    model = (entry.model or "").lower()
+    return any(model.startswith(p) for p in _GROQ_REASONING_PREFIXES)
+
+
 async def _post_chat(
     entry: AIEntry,
     messages: list[dict[str, Any]],
     session: aiohttp.ClientSession,
     tools: list[dict[str, Any]] | None = None,
-) -> tuple[str, tuple[int, int], dict[str, Any], list[dict[str, Any]] | None]:
+    max_tokens: int | None = None,
+) -> tuple[
+    str,
+    tuple[int, int],
+    dict[str, Any],
+    list[dict[str, Any]] | None,
+    str | None,
+]:
     url = entry.base_url.rstrip("/") + "/chat/completions"
     payload: dict[str, Any] = {
         "model": entry.model,
         "messages": messages,
-        "max_tokens": settings.ai_max_tokens,
+        "max_tokens": max_tokens if max_tokens is not None else CHAT_MAX_TOKENS,
         "temperature": 0.6,
     }
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    if _is_groq_reasoning_model(entry):
+        # Los modelos de razonamiento de Groq aceptan reasoning_effort; con
+        # "low" gastan menos tokens internos y dejan más para la respuesta.
+        payload["reasoning_effort"] = "low"
     headers = {
         "Authorization": f"Bearer {entry.api_key}",
         "Content-Type": "application/json",
@@ -342,11 +402,13 @@ async def _post_chat(
         raise _TransientError(f"red: {exc}") from exc
 
     try:
-        message = data["choices"][0]["message"]
+        choice = data["choices"][0]
+        message = choice["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise _TransientError("respuesta inválida") from exc
     if not isinstance(message, dict):
         raise _TransientError("respuesta inválida")
+    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
 
     content = message.get("content")
     tool_calls = message.get("tool_calls")
@@ -364,7 +426,13 @@ async def _post_chat(
     usage_data = data.get("usage") or {}
     prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
     completion_tokens = int(usage_data.get("completion_tokens") or 0)
-    return text, (prompt_tokens, completion_tokens), message, tool_calls
+    return (
+        text,
+        (prompt_tokens, completion_tokens),
+        message,
+        tool_calls,
+        finish_reason,
+    )
 
 
 def _estimate_cost(

@@ -921,6 +921,8 @@ class Chat(commands.Cog):
         answer, spec = extract_chart_spec(answer)
         # Discord no renderiza tablas markdown: convertirlas antes de enviar.
         answer = quitar_tablas(answer)
+        if getattr(result, "truncated", False):
+            answer = f"{answer}\n\n_(respuesta recortada)_"
         if fuentes:
             fuentes_block = _format_fuentes(fuentes)
             if fuentes_block:
