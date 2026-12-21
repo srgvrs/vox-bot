@@ -13,8 +13,10 @@ from rank_bm25 import BM25Okapi
 logger = logging.getLogger(__name__)
 
 _LIBROS_DIR = Path("data/knowledge/libros")
-_CHUNK_TARGET = 900
-_CHUNK_MAX = 1400
+_CHUNK_TARGET = 1800
+_CHUNK_MAX = 2600
+# Solapamiento entre fragmentos consecutivos para no cortar diálogos.
+_CHUNK_OVERLAP = 300
 # Si un archivo tiene menos líneas en blanco que este umbral, se asume texto
 # con saltos de línea duros y se parte por frases en lugar de por párrafos.
 _MIN_BLANK_LINES = 3
@@ -73,7 +75,11 @@ def _cortar_bloque(bloque: str, maximo: int) -> list[str]:
 
 
 def _agrupar_parrafos(parrafos: list[str]) -> list[str]:
-    """Une párrafos consecutivos hasta ~_CHUNK_TARGET caracteres (máx. _CHUNK_MAX)."""
+    """Une párrafos consecutivos hasta ~_CHUNK_TARGET caracteres (máx. _CHUNK_MAX).
+
+    Añade solapamiento entre fragmentos consecutivos para no cortar
+    diálogos o escenas a la mitad.
+    """
     fragmentos: list[str] = []
     actual = ""
     for parrafo in parrafos:
@@ -94,7 +100,11 @@ def _agrupar_parrafos(parrafos: list[str]) -> list[str]:
         else:
             if actual:
                 fragmentos.append(actual)
-            actual = parrafo
+                # Solapamiento: arrastrar la cola del fragmento anterior.
+                cola = actual[-_CHUNK_OVERLAP:] if len(actual) > _CHUNK_OVERLAP else actual
+                actual = f"{cola}\n\n{parrafo}"
+            else:
+                actual = parrafo
     if actual:
         fragmentos.append(actual)
     return fragmentos
@@ -198,8 +208,34 @@ def construir_indice() -> int:
         return 0
 
 
-def buscar_libros(consulta: str, k: int = 4) -> str:
+def _buscar_por_cobertura(tokens: list[str], k: int) -> list[int]:
+    """Devuelve índices de fragmentos que contienen TODOS los tokens.
+
+    Útil para consultas con varios nombres propios (p. ej. "Satan Beelzebub"):
+    BM25 puede devolver fragmentos con solo uno de los términos, pero un
+    diálogo entre dos personajes requiere ambos en el mismo fragmento.
+    """
+    if len(tokens) < 2:
+        return []
+    tokens_set = set(tokens)
+    candidatos: list[tuple[int, int]] = []
+    for idx, (_, _, texto) in enumerate(_chunks):
+        texto_tokens = set(_tokenizar(texto))
+        if tokens_set <= texto_tokens:
+            # Preferir fragmentos más cortos (más densos en los términos).
+            candidatos.append((len(texto), idx))
+    candidatos.sort()
+    return [idx for _, idx in candidatos[:k]]
+
+
+def buscar_libros(consulta: str, k: int = 6) -> str:
     """Devuelve los k mejores fragmentos para la consulta.
+
+    Estrategia:
+    1. Si la consulta tiene varios tokens, primero busca fragmentos que
+       contengan TODOS los términos (cobertura completa). Esto es clave para
+       diálogos entre personajes (p. ej. "Satan Beelzebub").
+    2. Completa con los mejores resultados de BM25.
 
     Formato: "[libro #n] texto". Nunca lanza excepciones.
     """
@@ -210,9 +246,30 @@ def buscar_libros(consulta: str, k: int = 4) -> str:
         if not tokens:
             return "ERROR: consulta vacía."
         k = max(1, min(int(k), len(_chunks)))
-        indices = _bm25.get_top_n(tokens, list(range(len(_chunks))), n=k)
+
+        indices: list[int] = []
+        vistos: set[int] = set()
+
+        # 1) Cobertura completa (todos los términos en el mismo fragmento).
+        for idx in _buscar_por_cobertura(tokens, k):
+            if idx not in vistos:
+                indices.append(idx)
+                vistos.add(idx)
+
+        # 2) Rellenar con BM25 hasta k.
+        if len(indices) < k:
+            bm25_indices = _bm25.get_top_n(
+                tokens, list(range(len(_chunks))), n=k
+            )
+            for idx in bm25_indices:
+                if idx not in vistos:
+                    indices.append(idx)
+                    vistos.add(idx)
+                if len(indices) >= k:
+                    break
+
         partes: list[str] = []
-        for idx in indices:
+        for idx in indices[:k]:
             libro, n, texto = _chunks[idx]
             partes.append(f"[{libro} #{n}] {texto.strip()}")
         return "\n\n".join(partes)

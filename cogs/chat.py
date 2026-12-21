@@ -95,7 +95,14 @@ TOOLS: list[dict[str, Any]] = [
                 "libro' o 'en los libros', o pregunte por personajes, escenas "
                 "o citas de esos libros. Escribe la consulta en el idioma del "
                 "libro (inglés para Paradise Lost) con palabras clave "
-                "concretas, aunque el usuario pregunte en español."
+                "concretas, aunque el usuario pregunte en español. "
+                "IMPORTANTE: si la pregunta involucra a DOS personajes "
+                "(p. ej. 'qué le dice Satan a Beelzebub'), incluye AMBOS "
+                "nombres en la consulta (p. ej. 'Satan Beelzebub') para que "
+                "la búsqueda encuentre fragmentos donde aparezcan juntos. "
+                "Si la primera búsqueda no da resultados útiles, prueba con "
+                "variantes (sinónimos, nombres alternativos, palabras clave "
+                "del contexto) antes de rendirte."
             ),
             "parameters": {
                 "type": "object",
@@ -103,13 +110,14 @@ TOOLS: list[dict[str, Any]] = [
                     "consulta": {
                         "type": "string",
                         "description": (
-                            "Consulta con palabras clave en el idioma del libro"
+                            "Consulta con palabras clave en el idioma del libro. "
+                            "Incluye todos los nombres propios relevantes."
                         ),
                     },
                     "k": {
                         "type": "integer",
-                        "description": "Número de fragmentos a devolver (por defecto 4)",
-                        "default": 4,
+                        "description": "Número de fragmentos a devolver (por defecto 6)",
+                        "default": 6,
                     },
                 },
                 "required": ["consulta"],
@@ -119,7 +127,7 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-async def _buscar_libros_tool(consulta: str, k: int = 4) -> str:
+async def _buscar_libros_tool(consulta: str, k: int = 6) -> str:
     """Wrapper async de buscar_libros (que es síncrona)."""
     return await asyncio.to_thread(buscar_libros, consulta, k)
 
