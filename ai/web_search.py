@@ -22,9 +22,36 @@ import aiohttp
 from ddgs import DDGS
 
 from config import settings
+from search.base import ImageResult  # noqa: F401  (referencia de tipos)
+from search.chain import SearchChain
+from search.ddg import DuckDuckGoProvider
+from search.serper import SerperProvider
 from utils.cache import TTLCache, normalize_query
 
 logger = logging.getLogger(__name__)
+
+# Cadena de proveedores de imágenes reutilizada como backend de búsqueda web.
+# Se instancia una sola vez (perezosamente) para conservar el circuit breaker
+# y el contador diario de Serper entre llamadas.
+_search_chain: SearchChain | None = None
+
+# Tope del texto devuelto por la herramienta web_search al modelo.
+_WEB_SEARCH_TOOL_MAX_CHARS = 6000
+_WEB_SEARCH_TOOL_MAX_RESULTS = 5
+_WEB_SEARCH_TOOL_SNIPPET_CHARS = 400
+
+
+def _get_search_chain() -> SearchChain:
+    """Devuelve la cadena de proveedores (Serper -> DuckDuckGo), creándola
+    la primera vez."""
+    global _search_chain
+    if _search_chain is None:
+        providers = []
+        if settings.serper_api_key:
+            providers.append(SerperProvider())
+        providers.append(DuckDuckGoProvider())
+        _search_chain = SearchChain(providers)
+    return _search_chain
 
 # --- Configuración interna -------------------------------------------------
 
@@ -460,6 +487,107 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
             block += f"\n--- Extracto de la página ---\n{excerpt}"
         lines.append(block)
     return date_header + "\n\n".join(lines)
+
+
+async def web_search_tool(query: str) -> str:
+    """Herramienta `web_search` para function calling.
+
+    - Usa la cadena existente (Serper -> DuckDuckGo) y el endpoint de noticias
+      de DDG cuando la consulta parece de actualidad.
+    - Devuelve un texto compacto: máx. 5 resultados con título, fecha (si
+      existe), snippet y URL. Tope ~6000 caracteres.
+    - NUNCA lanza excepciones. Si todo falla o no hay resultados, devuelve un
+      string que empieza con "ERROR:" describiendo el fallo. El error real se
+      registra en el log con timestamp.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "ERROR: consulta vacía"
+
+    try:
+        items = await _web_search_tool_results(query)
+    except Exception as exc:  # red de seguridad: nunca propagar
+        logger.exception(
+            "web_search_tool falló para %r: %s", query, exc
+        )
+        return f"ERROR: la búsqueda web falló ({type(exc).__name__})"
+
+    if not items:
+        logger.warning(
+            "web_search_tool sin resultados para %r", query
+        )
+        return "ERROR: Serper y DDG no devolvieron resultados"
+
+    text = _format_web_search_tool(items)
+    if len(text) > _WEB_SEARCH_TOOL_MAX_CHARS:
+        text = text[:_WEB_SEARCH_TOOL_MAX_CHARS].rstrip() + "\n…(recortado)"
+    return text
+
+
+async def _web_search_tool_results(query: str) -> list[dict[str, Any]]:
+    """Obtiene resultados normalizados para la herramienta.
+
+    - Si la consulta parece de noticias, intenta primero el endpoint news de
+      DDG (artículos reales con fecha).
+    - Luego usa la cadena Serper -> DuckDuckGo (búsqueda de imágenes) como
+      respaldo, mapeando cada resultado a {title, body, href, date}.
+    """
+    if _is_news_query(query):
+        try:
+            raw = await asyncio.to_thread(
+                _search_news_sync, query, _WEB_SEARCH_TOOL_MAX_RESULTS
+            )
+            items = _normalize_results(raw)
+            if items:
+                return items
+        except Exception:
+            logger.exception(
+                "web_search_tool: búsqueda de noticias falló para %r", query
+            )
+
+    chain = _get_search_chain()
+    results, provider_name = await chain.search(
+        query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS
+    )
+    logger.info(
+        "web_search_tool: %d resultados vía %s para %r",
+        len(results),
+        provider_name,
+        query,
+    )
+    return [
+        {
+            "title": r.title or "(sin título)",
+            "body": "",
+            "href": r.url,
+            "source": r.source,
+            "date": "",
+        }
+        for r in results
+        if r.url
+    ]
+
+
+def _format_web_search_tool(items: list[dict[str, Any]]) -> str:
+    """Formatea los resultados como texto compacto para el modelo."""
+    lines: list[str] = []
+    for i, it in enumerate(items[:_WEB_SEARCH_TOOL_MAX_RESULTS], start=1):
+        title = (it.get("title") or "(sin título)").strip()
+        date = (it.get("date") or "").strip()
+        snippet = (it.get("body") or "").strip()
+        if len(snippet) > _WEB_SEARCH_TOOL_SNIPPET_CHARS:
+            snippet = snippet[:_WEB_SEARCH_TOOL_SNIPPET_CHARS].rstrip() + "…"
+        href = (it.get("href") or "").strip()
+        header = f"[{i}] {title}"
+        if date:
+            header += f" ({date})"
+        block = header
+        if snippet:
+            block += f"\n{snippet}"
+        if href:
+            block += f"\n{href}"
+        lines.append(block)
+    return "\n\n".join(lines)
 
 
 async def fetch_page_text(url: str) -> str:

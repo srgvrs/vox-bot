@@ -21,12 +21,51 @@ from ai.web_search import (
     needs_web_search,
     search_context,
     search_results,
+    web_search_tool,
 )
 from config import settings
 from utils.chat_store import ChatStore
 from utils.errors import new_error_ref, report_error
 
 logger = logging.getLogger(__name__)
+
+# --- Function calling ------------------------------------------------------
+
+# Herramientas expuestas al modelo (formato OpenAI / DeepSeek).
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Busca información actual en internet (noticias, cambios "
+                "recientes, eventos, versiones)"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Consulta de búsqueda en español",
+                    }
+                },
+                "required": ["query"],
+            },
+        },
+    }
+]
+
+# Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
+HANDLERS: dict[str, Callable[[str], Awaitable[str]]] = {
+    "web_search": web_search_tool,
+}
+
+# Máximo de rondas de tool calls antes de forzar una respuesta final.
+_MAX_TOOL_ROUNDS = 3
+
+# Fallback legado: auto-trigger por palabras clave. Desactivado por defecto;
+# el modelo decide ahora cuándo buscar vía function calling.
+USE_LEGACY_TRIGGER = False
 
 store = ChatStore()
 
@@ -182,13 +221,17 @@ def _build_messages(
     user_text: str,
     web_context: str,
     chart_prompt: bool,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     system_parts = [
         settings.chat_system_prompt,
         f"Fecha actual del sistema: {current_date_es()}. "
         "Úsala como referencia para interpretar 'hoy', 'ayer', "
         "'esta semana', etc. Si no tienes datos verificables sobre algo "
         "reciente, dilo en lugar de inventar.",
+        "Tienes la herramienta web_search. Nunca digas que no puedes buscar "
+        "en internet: si necesitas datos actuales o no estás seguro, úsala. "
+        "Si la herramienta devuelve un ERROR, dile al usuario qué falló y "
+        "responde con lo que sabes, avisando que puede estar desactualizado.",
     ]
     if web_context:
         # Recortar el contexto web para no inflar el prompt.
@@ -211,7 +254,7 @@ def _build_messages(
             "Si la respuesta se beneficia de una gráfica, incluye un bloque "
             "```chart ... ``` con la especificación."
         )
-    messages: list[dict[str, str]] = [
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": "\n\n".join(system_parts)}
     ]
     messages.append({"role": "user", "content": user_text})
@@ -312,7 +355,7 @@ class Chat(commands.Cog):
         )
 
         web_context = ""
-        if needs_web_search(text):
+        if USE_LEGACY_TRIGGER and needs_web_search(text):
             try:
                 web_context = await search_context(text)
             except Exception:
@@ -337,9 +380,14 @@ class Chat(commands.Cog):
         messages = _build_messages(text, web_context, chart_prompt)
         try:
             async with message.channel.typing():
-                result = await self._ask(messages, provider)
-                # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
-                if not web_context and _looks_like_no_answer(result.text):
+                result = await self._run_tool_loop(messages, provider)
+                # Fallback legado: si el modelo no supo responder y no se buscó
+                # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
+                if (
+                    USE_LEGACY_TRIGGER
+                    and not web_context
+                    and _looks_like_no_answer(result.text)
+                ):
                     logger.info(
                         "Respuesta sin datos (mención) usuario=%s; se intenta búsqueda web",
                         message.author.id,
@@ -355,7 +403,7 @@ class Chat(commands.Cog):
                         messages = _build_messages(
                             text, web_context, chart_prompt
                         )
-                        result = await self._ask(messages, provider)
+                        result = await self._run_tool_loop(messages, provider)
                     else:
                         # Sin resultados: mostrar fallback con lo que haya.
                         items = await search_results(text)
@@ -508,7 +556,7 @@ class Chat(commands.Cog):
                     texto,
                 )
                 web_context = ""
-        elif needs_web_search(texto):
+        elif USE_LEGACY_TRIGGER and needs_web_search(texto):
             try:
                 web_context = await search_context(texto)
             except Exception:
@@ -534,9 +582,14 @@ class Chat(commands.Cog):
         )
         messages = _build_messages(texto, web_context, chart_prompt)
         try:
-            result = await self._ask(messages, provider)
-            # Si el modelo no supo responder y no se buscó aún, buscar y reintentar.
-            if not web_context and _looks_like_no_answer(result.text):
+            result = await self._run_tool_loop(messages, provider)
+            # Fallback legado: si el modelo no supo responder y no se buscó
+            # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
+            if (
+                USE_LEGACY_TRIGGER
+                and not web_context
+                and _looks_like_no_answer(result.text)
+            ):
                 logger.info(
                     "Respuesta sin datos (/preguntar) usuario=%s; se intenta búsqueda web",
                     interaction.user.id,
@@ -552,7 +605,7 @@ class Chat(commands.Cog):
                     messages = _build_messages(
                         texto, web_context, chart_prompt
                     )
-                    result = await self._ask(messages, provider)
+                    result = await self._run_tool_loop(messages, provider)
                 else:
                     items = await search_results(texto)
                     if items:
@@ -614,15 +667,87 @@ class Chat(commands.Cog):
 
     async def _ask(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         preferred_provider: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Any:
         if self.session is None or self.chain is None:
             raise AIError("Sesión no inicializada")
         return await asyncio.wait_for(
-            self.chain.ask(messages, self.session, preferred_provider),
+            self.chain.ask(
+                messages, self.session, preferred_provider, tools=tools
+            ),
             timeout=settings.ai_timeout_seconds * 2 + 5,
         )
+
+    async def _run_tool_loop(
+        self,
+        messages: list[dict[str, Any]],
+        preferred_provider: str | None,
+    ) -> Any:
+        """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
+
+        - Llama al modelo con `tools=TOOLS`.
+        - Si la respuesta trae `tool_calls`, ejecuta cada handler con los
+          argumentos (json.loads), añade el mensaje del asistente y los
+          mensajes `role: "tool"` (con `tool_call_id`), y vuelve a llamar.
+        - Si no hay `tool_calls`, esa es la respuesta final.
+        - Al agotar las rondas, se hace una última llamada sin herramientas
+          para forzar una respuesta en texto.
+        """
+        import json as _json
+
+        for _round in range(_MAX_TOOL_ROUNDS):
+            result = await self._ask(
+                messages, preferred_provider, tools=TOOLS
+            )
+            tool_calls = getattr(result, "tool_calls", None)
+            if not tool_calls:
+                return result
+
+            # Reenviar el mensaje del asistente tal cual (con tool_calls).
+            raw = getattr(result, "raw_message", None)
+            if raw is not None:
+                messages.append(raw)
+            else:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": result.text or "",
+                        "tool_calls": tool_calls,
+                    }
+                )
+
+            for call in tool_calls:
+                call_id = call.get("id") or ""
+                fn = call.get("function") or {}
+                name = fn.get("name") or ""
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    args = _json.loads(raw_args) if raw_args else {}
+                except (ValueError, TypeError):
+                    args = {}
+                handler = HANDLERS.get(name)
+                if handler is None:
+                    output = f"ERROR: herramienta desconocida {name!r}"
+                else:
+                    try:
+                        output = await handler(**args)
+                    except Exception as exc:
+                        logger.exception(
+                            "Handler %s falló: %s", name, exc
+                        )
+                        output = f"ERROR: la herramienta {name} falló"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": output,
+                    }
+                )
+
+        # Rondas agotadas: última llamada sin herramientas para forzar texto.
+        return await self._ask(messages, preferred_provider, tools=None)
 
     async def _send_answer(
         self,

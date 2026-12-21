@@ -115,6 +115,10 @@ class AIResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cost_usd: float | None = None
+    # Mensaje crudo del asistente (para reenviarlo en el bucle de tool calls).
+    raw_message: dict[str, Any] | None = None
+    # Lista de tool_calls si el modelo pidió herramientas; None si no.
+    tool_calls: list[dict[str, Any]] | None = None
 
 
 @dataclass
@@ -185,14 +189,19 @@ class AIChain:
 
     async def ask(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         session: aiohttp.ClientSession,
         preferred_provider: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AIResult:
         """Prueba las entradas en orden. Lanza AIError si todas fallan.
 
         Si `preferred_provider` está indicado, se intenta primero esa entrada
         y luego el resto de la cadena como respaldo.
+
+        Si `tools` está indicado, se envía al modelo como herramientas
+        disponibles (formato OpenAI). La respuesta puede traer `tool_calls`
+        en lugar de texto; el llamador decide qué hacer con ellas.
         """
         if not self.entries:
             raise AIError("No hay proveedores de IA configurados.")
@@ -202,7 +211,7 @@ class AIChain:
             if self._is_skipped(entry):
                 continue
             try:
-                result = await self._ask_entry(entry, messages, session)
+                result = await self._ask_entry(entry, messages, session, tools)
             except _PermanentError as exc:
                 self._disable(entry, str(exc))
                 continue
@@ -236,15 +245,18 @@ class AIChain:
     async def _ask_entry(
         self,
         entry: AIEntry,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         session: aiohttp.ClientSession,
+        tools: list[dict[str, Any]] | None = None,
     ) -> AIResult:
         """Una llamada con un reintento ante timeout/5xx."""
         last_exc: Exception | None = None
         for attempt in range(2):
             start = time.monotonic()
             try:
-                text, usage = await _post_chat(entry, messages, session)
+                text, usage, raw_message, tool_calls = await _post_chat(
+                    entry, messages, session, tools
+                )
             except _PermanentError:
                 raise
             except _RateLimited:
@@ -266,6 +278,8 @@ class AIChain:
                 prompt_tokens=usage[0],
                 completion_tokens=usage[1],
                 cost_usd=_estimate_cost(entry.model, usage[0], usage[1]),
+                raw_message=raw_message,
+                tool_calls=tool_calls,
             )
         raise _TransientError(str(last_exc) if last_exc else "fallo desconocido")
 
@@ -288,16 +302,20 @@ class _TransientError(Exception):
 
 async def _post_chat(
     entry: AIEntry,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     session: aiohttp.ClientSession,
-) -> tuple[str, tuple[int, int]]:
+    tools: list[dict[str, Any]] | None = None,
+) -> tuple[str, tuple[int, int], dict[str, Any], list[dict[str, Any]] | None]:
     url = entry.base_url.rstrip("/") + "/chat/completions"
-    payload = {
+    payload: dict[str, Any] = {
         "model": entry.model,
         "messages": messages,
         "max_tokens": settings.ai_max_tokens,
         "temperature": 0.6,
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     headers = {
         "Authorization": f"Bearer {entry.api_key}",
         "Content-Type": "application/json",
@@ -324,16 +342,29 @@ async def _post_chat(
         raise _TransientError(f"red: {exc}") from exc
 
     try:
-        content = data["choices"][0]["message"]["content"]
+        message = data["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise _TransientError("respuesta inválida") from exc
-    if not isinstance(content, str) or not content.strip():
-        raise _TransientError("respuesta vacía")
+    if not isinstance(message, dict):
+        raise _TransientError("respuesta inválida")
+
+    content = message.get("content")
+    tool_calls = message.get("tool_calls")
+    if tool_calls:
+        # El modelo pidió herramientas: no exigimos texto.
+        if not isinstance(tool_calls, list):
+            raise _TransientError("tool_calls inválido")
+        text = content if isinstance(content, str) else ""
+    else:
+        if not isinstance(content, str) or not content.strip():
+            raise _TransientError("respuesta vacía")
+        text = content.strip()
+        tool_calls = None
 
     usage_data = data.get("usage") or {}
     prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
     completion_tokens = int(usage_data.get("completion_tokens") or 0)
-    return content.strip(), (prompt_tokens, completion_tokens)
+    return text, (prompt_tokens, completion_tokens), message, tool_calls
 
 
 def _estimate_cost(
