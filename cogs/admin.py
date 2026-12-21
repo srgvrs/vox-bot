@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from ai.client import deepseek_activo, set_deepseek
 from ai.knowledge import biblioteca_activa, construir_indice, set_biblioteca
 from config import settings
 from utils.errors import count_last_hour
@@ -308,6 +309,56 @@ class Admin(commands.Cog):
         estado = "activada" if biblioteca_activa() else "desactivada"
         await interaction.response.send_message(
             f"Biblioteca local: **{estado}**.", ephemeral=True
+        )
+
+    @app_commands.command(
+        name="deepseek",
+        description="Activa, desactiva o consulta el proveedor DeepSeek (solo admins)",
+    )
+    @app_commands.describe(accion="on, off o estado")
+    @app_commands.choices(
+        accion=[
+            app_commands.Choice(name="on", value="on"),
+            app_commands.Choice(name="off", value="off"),
+            app_commands.Choice(name="estado", value="estado"),
+        ]
+    )
+    async def deepseek(
+        self,
+        interaction: discord.Interaction,
+        accion: app_commands.Choice[str],
+    ) -> None:
+        if not _is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "No tienes permiso para usar este comando.", ephemeral=True
+            )
+            return
+        valor = accion.value
+        chain = getattr(self.bot, "ai_chain", None)
+        if valor == "on":
+            set_deepseek(True)
+            if chain is not None:
+                chain.clear_disabled("deepseek")
+            await interaction.response.send_message(
+                "DeepSeek **activado**.", ephemeral=True
+            )
+            return
+        if valor == "off":
+            set_deepseek(False)
+            await interaction.response.send_message(
+                "DeepSeek **desactivado**.", ephemeral=True
+            )
+            return
+        activo = "activado" if deepseek_activo() else "desactivado"
+        bloqueado = (
+            "sí (401)" if chain is not None and chain.is_disabled("deepseek")
+            else "no"
+        )
+        await interaction.response.send_message(
+            f"DeepSeek: **{activo}** por comando\n"
+            f"Bloqueado por error: **{bloqueado}**\n"
+            f"Modelo de Groq en uso: `{settings.groq_chat_model}`",
+            ephemeral=True,
         )
 
     @app_commands.command(

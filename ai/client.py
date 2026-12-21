@@ -15,12 +15,32 @@ from typing import Any
 
 import aiohttp
 
+from ai import estado
 from config import settings
 
 logger = logging.getLogger(__name__)
 
 # Mensaje genérico cuando todos los proveedores fallan.
 AI_UNAVAILABLE_MESSAGE = "Ahora mismo no puedo responder, intenta en un rato"
+
+# Mensaje cuando Groq falla y DeepSeek está desactivado por comando.
+DEEPSEEK_OFF_ERROR = (
+    "Groq no respondió y DeepSeek está desactivado (usa /deepseek on)"
+)
+
+
+def deepseek_activo() -> bool:
+    """True si DeepSeek está permitido (clave 'deepseek' en estado.json).
+
+    Se comprueba en cada petición, no solo al arrancar.
+    """
+    return bool(estado.leer("deepseek", True))
+
+
+def set_deepseek(valor: bool) -> None:
+    """Activa o desactiva DeepSeek y persiste el estado."""
+    estado.guardar("deepseek", bool(valor))
+    logger.info("DeepSeek %s.", "activado" if valor else "desactivado")
 
 _DEFAULT_RETRY_AFTER_S = 60
 _CIRCUIT_FAILURES = 3
@@ -169,6 +189,27 @@ class AIChain:
         entry.disabled = True
         logger.warning("IA: %s desactivado hasta reiniciar (%s)", entry.label, reason)
 
+    def clear_disabled(self, provider: str) -> None:
+        """Limpia la marca 'desactivado hasta reiniciar' de un proveedor.
+
+        Se usa al reactivar DeepSeek con /deepseek on para reintentar sin
+        reiniciar el bot.
+        """
+        target = provider.strip().lower()
+        for entry in self.entries:
+            if entry.provider == target and entry.disabled:
+                entry.disabled = False
+                entry.failures = 0
+                entry.skip_until = 0.0
+                logger.info("IA: %s reactivado manualmente.", entry.label)
+
+    def is_disabled(self, provider: str) -> bool:
+        """True si el proveedor está marcado como desactivado hasta reiniciar."""
+        target = provider.strip().lower()
+        return any(
+            e.provider == target and e.disabled for e in self.entries
+        )
+
     def _order_entries(self, preferred_provider: str | None) -> list[AIEntry]:
         """Reordena las entradas para intentar primero el proveedor preferido."""
         if not preferred_provider:
@@ -218,7 +259,10 @@ class AIChain:
             raise AIError("No hay proveedores de IA configurados.")
 
         ordered = self._order_entries(preferred_provider)
+        deepseek_on = deepseek_activo()
         for entry in ordered:
+            if entry.provider == "deepseek" and not deepseek_on:
+                continue
             if self._is_skipped(entry):
                 continue
             # Si el llamador pide un modelo concreto para el proveedor
@@ -272,6 +316,9 @@ class AIChain:
             )
             return result
 
+        # Si Groq falló y DeepSeek está desactivado, mensaje específico.
+        if not deepseek_on and any(e.provider == "groq" for e in self.entries):
+            raise AIError(DEEPSEEK_OFF_ERROR)
         raise AIError(AI_UNAVAILABLE_MESSAGE)
 
     async def _ask_entry(

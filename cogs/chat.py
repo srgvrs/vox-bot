@@ -16,7 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
-from ai.client import AIChain, AIError, daily_usage
+from ai.client import AIChain, AIError, daily_usage, deepseek_activo
 from ai.knowledge import (
     biblioteca_activa,
     buscar_libros,
@@ -433,7 +433,10 @@ def _choose_provider(text: str) -> str:
     - Si el texto es largo o contiene palabras clave de razonamiento,
       se usa DeepSeek.
     - En cualquier otro caso, Groq (rápido y barato).
+    - Si DeepSeek está desactivado por comando, siempre Groq.
     """
+    if not deepseek_activo():
+        return "groq"
     low = text.lower()
     if any(t in low for t in _DEEPSEEK_TRIGGERS):
         return "deepseek"
@@ -442,6 +445,21 @@ def _choose_provider(text: str) -> str:
     if any(k in low for k in _COMPLEX_KEYWORDS):
         return "deepseek"
     return "groq"
+
+
+def _proveedores_permitidos() -> str:
+    """Cadena para el log: 'groq' o 'groq, deepseek'."""
+    return "groq, deepseek" if deepseek_activo() else "groq"
+
+
+def _nota_deepseek_off(texto: str) -> str:
+    """Añade la nota si el usuario pidió DeepSeek pero está desactivado."""
+    if deepseek_activo():
+        return texto
+    low = texto.lower()
+    if any(t in low for t in _DEEPSEEK_TRIGGERS):
+        return f"{texto}\n\nDeepSeek está desactivado; respondí con Groq."
+    return texto
 
 
 def _looks_like_no_answer(text: str | None) -> bool:
@@ -788,6 +806,7 @@ class Chat(commands.Cog):
         _last_ask[message.author.id] = time.monotonic()
         _bump_daily()
 
+        logger.info("Proveedores permitidos: %s", _proveedores_permitidos())
         logger.info(
             "Biblioteca: %s",
             "activada" if biblioteca_activa() else "desactivada",
@@ -925,6 +944,7 @@ class Chat(commands.Cog):
             user_id=message.author.id,
             canal=message.channel.id,
         )
+        result.text = _nota_deepseek_off(getattr(result, "text", "") or "")
 
         await self._send_answer(
             result,
@@ -1005,6 +1025,7 @@ class Chat(commands.Cog):
         _last_ask[interaction.user.id] = time.monotonic()
         _bump_daily()
 
+        logger.info("Proveedores permitidos: %s", _proveedores_permitidos())
         logger.info(
             "Biblioteca: %s",
             "activada" if biblioteca_activa() else "desactivada",
@@ -1148,6 +1169,7 @@ class Chat(commands.Cog):
             user_id=interaction.user.id,
             canal=interaction.channel_id,
         )
+        result.text = _nota_deepseek_off(getattr(result, "text", "") or "")
 
         await self._send_answer(
             result,
