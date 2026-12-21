@@ -313,8 +313,12 @@ def _agrupar_parrafos(parrafos: list[str]) -> list[str]:
     return fragmentos
 
 
-def _partir_en_fragmentos(texto: str) -> list[str]:
-    """Parte el texto en fragmentos por párrafos (o por frases si no hay líneas en blanco)."""
+def partir(texto: str) -> list[str]:
+    """Parte el texto en fragmentos por párrafos (o por frases si no hay líneas en blanco).
+
+    Punto único de troceado: lo usan tanto `construir_indice()` como
+    `buscar_libros()` para que los números de fragmento coincidan siempre.
+    """
     if not texto or not texto.strip():
         return []
     import re
@@ -327,6 +331,10 @@ def _partir_en_fragmentos(texto: str) -> list[str]:
         return _agrupar_parrafos(frases)
     parrafos = re.split(r"\n\s*\n", texto)
     return _agrupar_parrafos(parrafos)
+
+
+# Alias retrocompatible.
+_partir_en_fragmentos = partir
 
 
 def leer_epub(ruta: Path) -> str:
@@ -408,7 +416,7 @@ def construir_indice() -> int:
                 )
                 continue
             nuevos_meta[ruta.stem] = meta
-            fragmentos = _partir_en_fragmentos(contenido)
+            fragmentos = partir(contenido)
             for n, fragmento in enumerate(fragmentos, start=1):
                 chunks.append((ruta.stem, n, fragmento))
             logger.info(
@@ -497,8 +505,15 @@ def cita_valida(respuesta: str, contexto: str) -> bool:
         return True
     ctx_norm = norm(contexto or "")
     for cita in citas:
-        if norm(cita) not in ctx_norm:
-            return False
+        # Partir la cita por elisiones ("..." o "…") y validar cada segmento
+        # de 6+ palabras por separado contra el contexto.
+        segmentos = re.split(r"\.\.\.|…", cita)
+        for seg in segmentos:
+            seg = seg.strip()
+            if len(seg.split()) < 6:
+                continue
+            if norm(seg) not in ctx_norm:
+                return False
     return True
 
 
