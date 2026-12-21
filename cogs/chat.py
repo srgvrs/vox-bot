@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -380,6 +381,42 @@ def _collect_fuentes(
             fuentes.append((title or url, url))
 
 
+def _collect_fragment_ids(tool_output: str, ids: list[str]) -> None:
+    """Extrae los ids 'libro #n' de los encabezados devueltos por buscar_libros.
+
+    El formato de la herramienta es: "[libro #n] texto". Se conserva el orden
+    de aparición y se deduplica.
+    """
+    if not tool_output or tool_output.startswith("ERROR:"):
+        return
+    for m in re.finditer(r"\[([^\[\]]+?)\s+#(\d+)\]", tool_output):
+        libro = m.group(1).strip()
+        n = m.group(2)
+        fid = f"{libro} #{n}"
+        if fid not in ids:
+            ids.append(fid)
+
+
+def _format_fragment_ids(ids: list[str]) -> str:
+    """Construye la línea 'Fuentes: libro #n, #m, ...' (máx. 5 ids)."""
+    if not ids:
+        return ""
+    # Agrupar por libro conservando el orden de aparición.
+    por_libro: dict[str, list[str]] = {}
+    for fid in ids:
+        libro, _, n = fid.rpartition(" #")
+        por_libro.setdefault(libro, []).append(n)
+    partes: list[str] = []
+    total = 0
+    for libro, nums in por_libro.items():
+        if total >= 5:
+            break
+        nums_mostrados = nums[: 5 - total]
+        total += len(nums_mostrados)
+        partes.append(f"{libro} " + ", ".join(f"#{n}" for n in nums_mostrados))
+    return "Fuentes: " + ", ".join(partes)
+
+
 def _format_fuentes(fuentes: list[tuple[str, str]]) -> str:
     """Construye la sección "**Fuentes**" con hasta `_MAX_FUENTES` enlaces."""
     if not fuentes:
@@ -462,7 +499,8 @@ def _build_messages(
             "libros, usa buscar_libros y NO web_search.\n"
             "- La respuesta va en el idioma del usuario, pero la búsqueda en "
             "el idioma del libro.\n"
-            "- Cita el libro y el fragmento (p. ej. '[Paradise Lost #3]').\n"
+            "- NO escribas números de fragmento (p. ej. '[Paradise Lost #3]'): "
+            "el sistema los añade al final automáticamente.\n"
             "- Parafrasea; no reproduzcas pasajes largos.\n"
             "- Al responder sobre libros, primero cita entre comillas la frase "
             "clave del fragmento (máx. 25 palabras) y luego explícala en "
@@ -669,6 +707,7 @@ class Chat(commands.Cog):
         messages = _build_messages(text, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []
         contexto_libros: list[str] = []
+        fragment_ids: list[str] = []
         try:
             async with message.channel.typing():
                 result = await self._run_tool_loop(
@@ -676,6 +715,7 @@ class Chat(commands.Cog):
                     provider,
                     fuentes=fuentes,
                     contexto_libros=contexto_libros,
+                    fragment_ids=fragment_ids,
                 )
                 # Fallback legado: si el modelo no supo responder y no se buscó
                 # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -777,6 +817,7 @@ class Chat(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none(),
             ),
             fuentes=fuentes,
+            fragment_ids=fragment_ids,
         )
 
     # --- Comando /preguntar ----------------------------------------------
@@ -892,12 +933,14 @@ class Chat(commands.Cog):
         messages = _build_messages(texto, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []
         contexto_libros: list[str] = []
+        fragment_ids: list[str] = []
         try:
             result = await self._run_tool_loop(
                 messages,
                 provider,
                 fuentes=fuentes,
                 contexto_libros=contexto_libros,
+                fragment_ids=fragment_ids,
             )
             # Fallback legado: si el modelo no supo responder y no se buscó
             # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -992,6 +1035,7 @@ class Chat(commands.Cog):
                 allowed_mentions=discord.AllowedMentions.none(),
             ),
             fuentes=fuentes,
+            fragment_ids=fragment_ids,
         )
 
     async def _ask(
@@ -1025,6 +1069,7 @@ class Chat(commands.Cog):
         preferred_provider: str | None,
         fuentes: list[tuple[str, str]] | None = None,
         contexto_libros: list[str] | None = None,
+        fragment_ids: list[str] | None = None,
     ) -> Any:
         """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
 
@@ -1090,6 +1135,8 @@ class Chat(commands.Cog):
                     _collect_fuentes(output, fuentes)
                 if contexto_libros is not None and name == "buscar_libros":
                     contexto_libros.append(output)
+                if fragment_ids is not None and name == "buscar_libros":
+                    _collect_fragment_ids(output, fragment_ids)
                 messages.append(
                     {
                         "role": "tool",
@@ -1198,6 +1245,7 @@ class Chat(commands.Cog):
         result: Any,
         send: Callable[[str, discord.File | None], Awaitable[None]],
         fuentes: list[tuple[str, str]] | None = None,
+        fragment_ids: list[str] | None = None,
     ) -> None:
         """Envía la respuesta del modelo troceada, con gráfica opcional.
 
@@ -1221,6 +1269,10 @@ class Chat(commands.Cog):
             fuentes_block = _format_fuentes(fuentes)
             if fuentes_block:
                 answer = f"{answer}\n\n{fuentes_block}"
+        if fragment_ids:
+            ids_block = _format_fragment_ids(fragment_ids)
+            if ids_block:
+                answer = f"{answer}\n\n{ids_block}"
         if spec is not None and settings.chat_charts_enabled:
             chart_path = await render_chart(spec)
         chunks = _split_message(answer)

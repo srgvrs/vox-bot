@@ -27,6 +27,7 @@ _MIN_BLANK_LINES = 3
 # Estado del índice en memoria.
 _bm25: BM25Okapi | None = None
 _chunks: list[tuple[str, int, str]] = []  # (libro, n_fragmento, texto)
+_chunks_norm: list[str] = []  # texto normalizado (con stemming) de cada fragmento
 
 # Códigos ISO 639-1 -> nombre del idioma en español.
 _IDIOMAS_ES: dict[str, str] = {
@@ -135,9 +136,17 @@ def _normalizar(texto: str) -> str:
     return sin_acentos.lower()
 
 
+def _stem_palabra(palabra: str) -> str:
+    """Stem muy simple: quita la 's' final en palabras de más de 3 letras."""
+    if len(palabra) > 3 and palabra.endswith("s"):
+        return palabra[:-1]
+    return palabra
+
+
 def norm(texto: str) -> str:
-    """Alias público de _normalizar para comparar citas con el contexto."""
-    return _normalizar(texto)
+    """Normaliza para comparar citas: minúsculas, sin acentos y stem simple."""
+    base = _normalizar(texto)
+    return " ".join(_stem_palabra(p) for p in base.split())
 
 
 def metadatos(f: Path, texto: str) -> dict[str, str]:
@@ -427,17 +436,20 @@ def construir_indice() -> int:
         if not chunks:
             _bm25 = None
             _chunks = []
+            _chunks_norm = []
             logger.info("Índice de libros vacío (sin .txt en %s).", _LIBROS_DIR)
             return 0
         corpus = [_tokenizar(texto) for _, _, texto in chunks]
         _bm25 = BM25Okapi(corpus)
         _chunks = chunks
+        _chunks_norm = [norm(texto) for _, _, texto in chunks]
         logger.info("Índice de libros construido: %d fragmentos.", len(chunks))
         return len(chunks)
     except Exception as exc:
         logger.exception("Error construyendo el índice de libros: %s", exc)
         _bm25 = None
         _chunks = []
+        _chunks_norm = []
         return 0
 
 
@@ -547,12 +559,20 @@ def buscar_libros(consulta: str, k: int = 6) -> str:
                 indices.append(idx)
                 vistos.add(idx)
 
-        # 2) Rellenar con BM25 hasta k.
+        # 2) Rellenar con BM25 hasta k, con boost x3 si el fragmento contiene
+        #    la frase completa de la consulta normalizada (2+ palabras).
         if len(indices) < k:
-            bm25_indices = _bm25.get_top_n(
-                tokens, list(range(len(_chunks))), n=k
+            frase = norm(consulta or "")
+            usar_boost = len(frase.split()) >= 2
+            scores = _bm25.get_scores(tokens)
+            if usar_boost:
+                for i, texto_norm in enumerate(_chunks_norm):
+                    if frase in texto_norm:
+                        scores[i] *= 3
+            ordenados = sorted(
+                range(len(_chunks)), key=lambda i: scores[i], reverse=True
             )
-            for idx in bm25_indices:
+            for idx in ordenados:
                 if idx not in vistos:
                     indices.append(idx)
                     vistos.add(idx)
