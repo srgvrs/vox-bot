@@ -1,5 +1,6 @@
 """Proveedor de respaldo: Serper.dev (requiere SERPER_API_KEY)."""
 import logging
+from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
@@ -19,8 +20,14 @@ class SerperProvider(SearchProvider):
     def __init__(self, api_key: str | None = None) -> None:
         self.api_key = api_key or settings.serper_api_key
 
-    async def search(self, query: str, limit: int = 30) -> list[ImageResult]:
-        """Busca imágenes en Serper. Lanza excepción si el status no es 200."""
+    async def search(
+        self, query: str, limit: int = 30, tbs: str | None = None
+    ) -> list[ImageResult]:
+        """Busca imágenes en Serper. Lanza excepción si el status no es 200.
+
+        `tbs` es el filtro de tiempo de Google (p. ej. "qdr:m"); si es None
+        no se envía.
+        """
         if not self.api_key:
             raise RuntimeError("SERPER_API_KEY no configurada")
 
@@ -28,7 +35,9 @@ class SerperProvider(SearchProvider):
             "X-API-KEY": self.api_key,
             "Content-Type": "application/json",
         }
-        payload = {"q": query, "num": limit}
+        payload: dict[str, Any] = {"q": query, "num": limit}
+        if tbs:
+            payload["tbs"] = tbs
         timeout = aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS)
 
         async with aiohttp.ClientSession(timeout=timeout) as session:

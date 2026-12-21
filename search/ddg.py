@@ -13,8 +13,13 @@ logger = logging.getLogger(__name__)
 class DuckDuckGoProvider(SearchProvider):
     name = "duckduckgo"
 
-    async def search(self, query: str, limit: int = 30) -> list[ImageResult]:
-        """Busca imágenes en DuckDuckGo. Lanza excepción si el proveedor falla."""
+    async def search(
+        self, query: str, limit: int = 30, tbs: str | None = None
+    ) -> list[ImageResult]:
+        """Busca imágenes en DuckDuckGo. Lanza excepción si el proveedor falla.
+
+        `tbs` se ignora: ddgs no expone filtro de tiempo en imágenes.
+        """
         raw = await asyncio.wait_for(
             asyncio.to_thread(self._search_sync, query, limit),
             timeout=20,

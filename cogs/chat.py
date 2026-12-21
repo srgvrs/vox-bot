@@ -47,7 +47,15 @@ TOOLS: list[dict[str, Any]] = [
                     "query": {
                         "type": "string",
                         "description": "Consulta de búsqueda en español",
-                    }
+                    },
+                    "periodo": {
+                        "type": "string",
+                        "enum": ["d", "w", "m", "y"],
+                        "description": (
+                            "Antigüedad máxima de los resultados: "
+                            "d=día, w=semana, m=mes (por defecto), y=año"
+                        ),
+                    },
                 },
                 "required": ["query"],
             },
@@ -56,9 +64,12 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 # Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
-HANDLERS: dict[str, Callable[[str], Awaitable[str]]] = {
+HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "web_search": web_search_tool,
 }
+
+# Máximo de fuentes que se añaden al final de la respuesta.
+_MAX_FUENTES = 3
 
 # Máximo de rondas de tool calls antes de forzar una respuesta final.
 _MAX_TOOL_ROUNDS = 3
@@ -259,6 +270,59 @@ def _looks_like_no_answer(text: str | None) -> bool:
     return any(m in low for m in markers)
 
 
+def _collect_fuentes(
+    tool_output: str, fuentes: list[tuple[str, str]]
+) -> None:
+    """Extrae (título, url) de los resultados devueltos por web_search_tool.
+
+    El formato de la herramienta es:
+        [1] Título (fecha)
+        snippet
+        https://...
+    Se ignoran los bloques que no tengan URL http(s).
+    """
+    if not tool_output or tool_output.startswith("ERROR:"):
+        return
+    blocks = tool_output.split("\n\n")
+    for block in blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        header = lines[0]
+        if not header.startswith("["):
+            continue
+        # Título: quitar el prefijo "[n] " y el sufijo " (fecha)" si existe.
+        title = header.split("]", 1)[-1].strip()
+        if title.endswith(")") and " (" in title:
+            title = title.rsplit(" (", 1)[0].strip()
+        url = ""
+        for ln in reversed(lines[1:]):
+            if ln.startswith(("http://", "https://")):
+                url = ln
+                break
+        if url:
+            fuentes.append((title or url, url))
+
+
+def _format_fuentes(fuentes: list[tuple[str, str]]) -> str:
+    """Construye la sección "**Fuentes**" con hasta `_MAX_FUENTES` enlaces."""
+    if not fuentes:
+        return ""
+    seen: set[str] = set()
+    lines: list[str] = []
+    for title, url in fuentes:
+        if url in seen:
+            continue
+        seen.add(url)
+        safe_title = title.replace("[", "(").replace("]", ")")
+        lines.append(f"- [{safe_title}](<{url}>)")
+        if len(lines) >= _MAX_FUENTES:
+            break
+    if not lines:
+        return ""
+    return "\n\n**Fuentes**\n" + "\n".join(lines)
+
+
 def _format_search_fallback(items: list[dict[str, Any]]) -> str:
     lines = ["No pude responder directamente, pero encontré esto:"]
     for i, it in enumerate(items[:5], start=1):
@@ -283,11 +347,20 @@ def _build_messages(
         "en internet: si necesitas datos actuales o no estás seguro, úsala. "
         "Si la herramienta devuelve un ERROR, dile al usuario qué falló y "
         "responde con lo que sabes, avisando que puede estar desactualizado.",
+        "Reglas de búsqueda:\n"
+        f"- Hoy es {current_date_es()}. Antes de responder sobre cualquier "
+        "tema reciente, busca con web_search aunque creas saberlo.\n"
+        "- 'Reciente' significa los últimos 30-60 días. Usa periodo='m' "
+        "(o 'w'/'d' si es más específico).\n"
+        "- Si los resultados son viejos (la herramienta antepone un AVISO) o "
+        "solo son imágenes, dilo claramente y no rellenes con suposiciones.\n"
+        "- Afirma solo lo que esté respaldado por los resultados devueltos "
+        "por la herramienta.\n"
+        "- No escribas tú una sección de fuentes: el bot la añade al final "
+        "automáticamente.",
         "Reglas de formato para Discord:\n"
         "- No uses tablas markdown (Discord no las renderiza).\n"
         "- Resume en párrafos cortos o, como máximo, 5 viñetas.\n"
-        "- Al final, lista las fuentes como URLs entre < > (por ejemplo "
-        "<https://ejemplo.com>).\n"
         "- No afirmes que la búsqueda es exhaustiva ni que cubriste toda la "
         "información disponible.",
     ]
@@ -436,9 +509,12 @@ class Chat(commands.Cog):
             provider,
         )
         messages = _build_messages(text, web_context, chart_prompt)
+        fuentes: list[tuple[str, str]] = []
         try:
             async with message.channel.typing():
-                result = await self._run_tool_loop(messages, provider)
+                result = await self._run_tool_loop(
+                    messages, provider, fuentes=fuentes
+                )
                 # Fallback legado: si el modelo no supo responder y no se buscó
                 # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
                 if (
@@ -461,7 +537,9 @@ class Chat(commands.Cog):
                         messages = _build_messages(
                             text, web_context, chart_prompt
                         )
-                        result = await self._run_tool_loop(messages, provider)
+                        result = await self._run_tool_loop(
+                            messages, provider, fuentes=fuentes
+                        )
                     else:
                         # Sin resultados: mostrar fallback con lo que haya.
                         items = await search_results(text)
@@ -526,6 +604,7 @@ class Chat(commands.Cog):
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             ),
+            fuentes=fuentes,
         )
 
     # --- Comando /preguntar ----------------------------------------------
@@ -639,8 +718,11 @@ class Chat(commands.Cog):
             provider,
         )
         messages = _build_messages(texto, web_context, chart_prompt)
+        fuentes: list[tuple[str, str]] = []
         try:
-            result = await self._run_tool_loop(messages, provider)
+            result = await self._run_tool_loop(
+                messages, provider, fuentes=fuentes
+            )
             # Fallback legado: si el modelo no supo responder y no se buscó
             # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
             if (
@@ -663,7 +745,9 @@ class Chat(commands.Cog):
                     messages = _build_messages(
                         texto, web_context, chart_prompt
                     )
-                    result = await self._run_tool_loop(messages, provider)
+                    result = await self._run_tool_loop(
+                        messages, provider, fuentes=fuentes
+                    )
                 else:
                     items = await search_results(texto)
                     if items:
@@ -721,6 +805,7 @@ class Chat(commands.Cog):
                 file=file,
                 allowed_mentions=discord.AllowedMentions.none(),
             ),
+            fuentes=fuentes,
         )
 
     async def _ask(
@@ -742,6 +827,7 @@ class Chat(commands.Cog):
         self,
         messages: list[dict[str, Any]],
         preferred_provider: str | None,
+        fuentes: list[tuple[str, str]] | None = None,
     ) -> Any:
         """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
 
@@ -752,6 +838,10 @@ class Chat(commands.Cog):
         - Si no hay `tool_calls`, esa es la respuesta final.
         - Al agotar las rondas, se hace una última llamada sin herramientas
           para forzar una respuesta en texto.
+
+        Si `fuentes` es una lista, se le añaden los (título, url) de los
+        resultados realmente devueltos por la herramienta, para que el
+        llamador pueda construir la sección "**Fuentes**".
         """
         import json as _json
 
@@ -796,6 +886,8 @@ class Chat(commands.Cog):
                             "Handler %s falló: %s", name, exc
                         )
                         output = f"ERROR: la herramienta {name} falló"
+                if fuentes is not None and name == "web_search":
+                    _collect_fuentes(output, fuentes)
                 messages.append(
                     {
                         "role": "tool",
@@ -811,11 +903,16 @@ class Chat(commands.Cog):
         self,
         result: Any,
         send: Callable[[str, discord.File | None], Awaitable[None]],
+        fuentes: list[tuple[str, str]] | None = None,
     ) -> None:
         """Envía la respuesta del modelo troceada, con gráfica opcional.
 
         `send` recibe (texto, archivo) y se encarga de publicarlo (reply o
         followup). La gráfica se adjunta al último trozo y se borra siempre.
+
+        Si `fuentes` tiene elementos, se añade al final una sección
+        "**Fuentes**" con hasta `_MAX_FUENTES` enlaces (construida por código,
+        no por el modelo).
         """
         answer = (result.text or "").strip() or _EMPTY_ANSWER_MESSAGE
         chart_path = None
@@ -824,6 +921,10 @@ class Chat(commands.Cog):
         answer, spec = extract_chart_spec(answer)
         # Discord no renderiza tablas markdown: convertirlas antes de enviar.
         answer = quitar_tablas(answer)
+        if fuentes:
+            fuentes_block = _format_fuentes(fuentes)
+            if fuentes_block:
+                answer = f"{answer}\n\n{fuentes_block}"
         if spec is not None and settings.chat_charts_enabled:
             chart_path = await render_chart(spec)
         chunks = _split_message(answer)

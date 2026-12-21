@@ -40,6 +40,25 @@ _WEB_SEARCH_TOOL_MAX_CHARS = 6000
 _WEB_SEARCH_TOOL_MAX_RESULTS = 5
 _WEB_SEARCH_TOOL_SNIPPET_CHARS = 400
 
+# Periodos válidos para `tbs=qdr:<periodo>` (día/semana/mes/año).
+_VALID_PERIODOS = ("d", "w", "m", "y")
+_DEFAULT_PERIODO = "m"
+
+# Dominios de imágenes que no aportan texto útil al modelo.
+_IMAGE_DOMAINS = (
+    "i.redd.it",
+    "preview.redd.it",
+    "i.ytimg.com",
+    "pinimg.com",
+)
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+
+# Aviso que se antepone al resultado cuando se tuvo que relajar el filtro.
+_AVISO_DATOS_ANTIGUOS = (
+    "AVISO: no se encontraron resultados recientes para el periodo pedido; "
+    "los datos siguientes pueden ser antiguos o no estar filtrados por fecha."
+)
+
 
 def _get_search_chain() -> SearchChain:
     """Devuelve la cadena de proveedores (Serper -> DuckDuckGo), creándola
@@ -489,11 +508,36 @@ async def search_context(query: str, max_results: int = _MAX_RESULTS) -> str:
     return date_header + "\n\n".join(lines)
 
 
-async def web_search_tool(query: str) -> str:
+def _is_image_url(url: str) -> bool:
+    """True si la URL apunta a una imagen (dominio de imágenes o extensión)."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if any(host == d or host.endswith("." + d) for d in _IMAGE_DOMAINS):
+        return True
+    path = (parsed.path or "").lower()
+    return path.endswith(_IMAGE_EXTENSIONS)
+
+
+def _filter_useful(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Descarta resultados que son imágenes (no aportan texto al modelo)."""
+    return [it for it in items if not _is_image_url(it.get("href") or "")]
+
+
+async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
     """Herramienta `web_search` para function calling.
 
     - Usa la cadena existente (Serper -> DuckDuckGo) y el endpoint de noticias
       de DDG cuando la consulta parece de actualidad.
+    - `periodo` (d/w/m/y, default "m") se pasa a Serper como `tbs=qdr:<periodo>`.
+    - Filtra resultados que sean imágenes (dominios de imágenes o extensiones
+      .png/.jpg/.jpeg/.gif/.webp).
+    - Si no hay resultados útiles, reintenta con `qdr:y` y luego sin filtro;
+      en esos casos antepone un AVISO de que los datos pueden ser antiguos.
     - Devuelve un texto compacto: máx. 5 resultados con título, fecha (si
       existe), snippet y URL. Tope ~6000 caracteres.
     - NUNCA lanza excepciones. Si todo falla o no hay resultados, devuelve un
@@ -504,8 +548,12 @@ async def web_search_tool(query: str) -> str:
     if not query:
         return "ERROR: consulta vacía"
 
+    periodo = (periodo or _DEFAULT_PERIODO).strip().lower()
+    if periodo not in _VALID_PERIODOS:
+        periodo = _DEFAULT_PERIODO
+
     try:
-        items = await _web_search_tool_results(query)
+        items, aviso = await _web_search_tool_results(query, periodo)
     except Exception as exc:  # red de seguridad: nunca propagar
         logger.exception(
             "web_search_tool falló para %r: %s", query, exc
@@ -514,58 +562,90 @@ async def web_search_tool(query: str) -> str:
 
     if not items:
         logger.warning(
-            "web_search_tool sin resultados para %r", query
+            "web_search_tool sin resultados para %r (periodo=%s)",
+            query,
+            periodo,
         )
         return "ERROR: Serper y DDG no devolvieron resultados"
 
     text = _format_web_search_tool(items)
+    if aviso:
+        text = f"{aviso}\n\n{text}"
     if len(text) > _WEB_SEARCH_TOOL_MAX_CHARS:
         text = text[:_WEB_SEARCH_TOOL_MAX_CHARS].rstrip() + "\n…(recortado)"
     return text
 
 
-async def _web_search_tool_results(query: str) -> list[dict[str, Any]]:
+async def _web_search_tool_results(
+    query: str, periodo: str
+) -> tuple[list[dict[str, Any]], bool]:
     """Obtiene resultados normalizados para la herramienta.
 
-    - Si la consulta parece de noticias, intenta primero el endpoint news de
-      DDG (artículos reales con fecha).
-    - Luego usa la cadena Serper -> DuckDuckGo (búsqueda de imágenes) como
-      respaldo, mapeando cada resultado a {title, body, href, date}.
+    Devuelve `(items, aviso)` donde `aviso` es True si se tuvo que relajar el
+    filtro de fecha (los datos pueden ser antiguos).
+
+    Orden de intentos:
+    1. Endpoint news de DDG (si la consulta parece de noticias).
+    2. Cadena Serper -> DuckDuckGo con `tbs=qdr:<periodo>`.
+    3. Cadena con `tbs=qdr:y`.
+    4. Cadena sin filtro de fecha.
     """
     if _is_news_query(query):
         try:
             raw = await asyncio.to_thread(
                 _search_news_sync, query, _WEB_SEARCH_TOOL_MAX_RESULTS
             )
-            items = _normalize_results(raw)
+            items = _filter_useful(_normalize_results(raw))
             if items:
-                return items
+                return items, False
         except Exception:
             logger.exception(
                 "web_search_tool: búsqueda de noticias falló para %r", query
             )
 
     chain = _get_search_chain()
-    results, provider_name = await chain.search(
-        query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS
-    )
-    logger.info(
-        "web_search_tool: %d resultados vía %s para %r",
-        len(results),
-        provider_name,
-        query,
-    )
-    return [
-        {
-            "title": r.title or "(sin título)",
-            "body": "",
-            "href": r.url,
-            "source": r.source,
-            "date": "",
-        }
-        for r in results
-        if r.url
+    # (tbs, aviso) en orden de preferencia.
+    attempts: list[tuple[str | None, bool]] = [
+        (f"qdr:{periodo}", False),
+        ("qdr:y", True),
+        (None, True),
     ]
+    for tbs, aviso in attempts:
+        try:
+            results, provider_name = await chain.search(
+                query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS, tbs=tbs
+            )
+        except Exception as exc:
+            logger.warning(
+                "web_search_tool: cadena falló (tbs=%s) para %r: %s",
+                tbs,
+                query,
+                exc,
+            )
+            continue
+        items = _filter_useful(
+            [
+                {
+                    "title": r.title or "(sin título)",
+                    "body": "",
+                    "href": r.url,
+                    "source": r.source,
+                    "date": "",
+                }
+                for r in results
+                if r.url
+            ]
+        )
+        if items:
+            logger.info(
+                "web_search_tool: %d resultados vía %s (tbs=%s) para %r",
+                len(items),
+                provider_name,
+                tbs,
+                query,
+            )
+            return items, aviso
+    return [], False
 
 
 def _format_web_search_tool(items: list[dict[str, Any]]) -> str:

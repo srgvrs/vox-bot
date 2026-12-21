@@ -62,8 +62,13 @@ class SearchChain:
         self._failures[name] = 0
         self._skip_until.pop(name, None)
 
-    async def search(self, query: str, limit: int = 30) -> tuple[list[ImageResult], str]:
-        """Devuelve (resultados, nombre del proveedor) o lanza excepción si todos fallan."""
+    async def search(
+        self, query: str, limit: int = 30, tbs: str | None = None
+    ) -> tuple[list[ImageResult], str]:
+        """Devuelve (resultados, nombre del proveedor) o lanza excepción si todos fallan.
+
+        `tbs` se reenvía a los proveedores que lo soportan (Serper).
+        """
         errors: list[str] = []
         for provider in self.providers:
             if self._is_skipped(provider.name):
@@ -78,7 +83,7 @@ class SearchChain:
                 continue
             self._bump_daily(provider.name)
             try:
-                results = await provider.search(query, limit=limit)
+                results = await provider.search(query, limit=limit, tbs=tbs)
             except Exception as exc:
                 logger.warning("Proveedor %s falló: %s", provider.name, exc)
                 self._record_failure(provider.name)
