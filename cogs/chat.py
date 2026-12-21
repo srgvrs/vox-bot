@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -15,6 +16,7 @@ from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
+from ai.knowledge import buscar_libros, construir_indice
 from ai.social_feeds import fuentes_sociales
 from ai.web_search import (
     buscar_web,
@@ -40,7 +42,8 @@ TOOLS: list[dict[str, Any]] = [
             "name": "web_search",
             "description": (
                 "Busca información actual en internet (noticias, cambios "
-                "recientes, eventos, versiones)"
+                "recientes, eventos, versiones). NO la uses para libros o "
+                "textos locales: para eso usa buscar_libros."
             ),
             "parameters": {
                 "type": "object",
@@ -82,12 +85,50 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "buscar_libros",
+            "description": (
+                "Busca pasajes en los libros locales (por ejemplo Paradise "
+                "Lost, en inglés). Úsala SIEMPRE que el usuario diga 'en el "
+                "libro' o 'en los libros', o pregunte por personajes, escenas "
+                "o citas de esos libros. Escribe la consulta en el idioma del "
+                "libro (inglés para Paradise Lost) con palabras clave "
+                "concretas, aunque el usuario pregunte en español."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "consulta": {
+                        "type": "string",
+                        "description": (
+                            "Consulta con palabras clave en el idioma del libro"
+                        ),
+                    },
+                    "k": {
+                        "type": "integer",
+                        "description": "Número de fragmentos a devolver (por defecto 4)",
+                        "default": 4,
+                    },
+                },
+                "required": ["consulta"],
+            },
+        },
+    },
 ]
+
+
+async def _buscar_libros_tool(consulta: str, k: int = 4) -> str:
+    """Wrapper async de buscar_libros (que es síncrona)."""
+    return await asyncio.to_thread(buscar_libros, consulta, k)
+
 
 # Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
 HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "web_search": web_search_tool,
     "fuentes_sociales": fuentes_sociales,
+    "buscar_libros": _buscar_libros_tool,
 }
 
 # Máximo de fuentes que se añaden al final de la respuesta.
@@ -354,11 +395,42 @@ def _format_search_fallback(items: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _listar_libros() -> list[str]:
+    """Devuelve los nombres (sin extensión) de los libros en data/knowledge/libros/."""
+    try:
+        libros_dir = Path("data/knowledge/libros")
+        if not libros_dir.is_dir():
+            return []
+        return sorted(
+            p.stem
+            for p in libros_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".txt", ".epub")
+        )
+    except OSError:
+        return []
+
+
 def _build_messages(
     user_text: str,
     web_context: str,
     chart_prompt: bool,
 ) -> list[dict[str, Any]]:
+    libros = _listar_libros()
+    libros_block = ""
+    if libros:
+        libros_block = (
+            "Libros locales disponibles: "
+            + ", ".join(libros)
+            + ".\n"
+            "Reglas de libros:\n"
+            "- Si la pregunta menciona 'el libro', 'los libros' o algo de esos "
+            "libros, usa buscar_libros y NO web_search.\n"
+            "- La respuesta va en el idioma del usuario, pero la búsqueda en "
+            "el idioma del libro.\n"
+            "- Cita el libro y el fragmento (p. ej. '[Paradise Lost #3]').\n"
+            "- Parafrasea; no reproduzcas pasajes largos.\n"
+            "- Si no hay coincidencias, dilo claramente."
+        )
     system_parts = [
         settings.chat_system_prompt,
         f"Fecha actual del sistema: {current_date_es()}. "
@@ -392,6 +464,8 @@ def _build_messages(
         "- No afirmes que la búsqueda es exhaustiva ni que cubriste toda la "
         "información disponible.",
     ]
+    if libros_block:
+        system_parts.append(libros_block)
     if web_context:
         # Recortar el contexto web para no inflar el prompt.
         if len(web_context) > _MAX_WEB_CONTEXT_CHARS:
@@ -438,6 +512,11 @@ class Chat(commands.Cog):
             self._owns_session = True
         if self.chain is None:
             self.chain = AIChain()
+        try:
+            total = await asyncio.to_thread(construir_indice)
+            logger.info("Índice de libros construido al arrancar: %d fragmentos.", total)
+        except Exception as exc:
+            logger.warning("No se pudo construir el índice de libros: %s", exc)
 
     async def cog_unload(self) -> None:
         if self._owns_session and self.session is not None:
@@ -882,6 +961,9 @@ class Chat(commands.Cog):
         llamador pueda construir la sección "**Fuentes**".
         """
         import json as _json
+
+        tool_names = [t["function"]["name"] for t in TOOLS]
+        logger.info("Herramientas enviadas al modelo: %s", ", ".join(tool_names))
 
         for _round in range(_MAX_TOOL_ROUNDS):
             result = await self._ask(
