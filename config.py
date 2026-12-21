@@ -248,20 +248,22 @@ class Settings:
     )
     # Mapa tema -> fuentes. Fácil de ampliar: añade una entrada con
     # "subreddits" (lista) y "youtube_channels" (lista de channel_id).
-    social_feeds: dict[str, dict[str, tuple[str, ...]]] = {
-        "arknights": {
-            "subreddits": ("arknights", "ArknightsMemes"),
-            "youtube_channels": (
-                "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
-            ),
-        },
-        "genshin": {
-            "subreddits": ("Genshin_Impact",),
-            "youtube_channels": (
-                "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
-            ),
-        },
-    }
+    social_feeds: dict[str, dict[str, tuple[str, ...]]] = field(
+        default_factory=lambda: {
+            "arknights": {
+                "subreddits": ("arknights", "ArknightsMemes"),
+                "youtube_channels": (
+                    "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
+                ),
+            },
+            "genshin": {
+                "subreddits": ("Genshin_Impact",),
+                "youtube_channels": (
+                    "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
+                ),
+            },
+        }
+    )
     social_feeds_cache_minutes: int = _int("SOCIAL_FEEDS_CACHE_MINUTES", 30)
     social_feeds_timeout_s: int = _int("SOCIAL_FEEDS_TIMEOUT_S", 8)
     # TODO: X (Twitter) API v2 como fuente opcional. Si X_BEARER_TOKEN está
