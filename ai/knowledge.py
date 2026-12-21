@@ -6,6 +6,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from bs4 import BeautifulSoup
+from ebooklib import epub
 from rank_bm25 import BM25Okapi
 
 logger = logging.getLogger(__name__)
@@ -114,6 +116,36 @@ def _partir_en_fragmentos(texto: str) -> list[str]:
     return _agrupar_parrafos(parrafos)
 
 
+def leer_epub(ruta: Path) -> str:
+    """Extrae el texto de un EPUB (p, h1, h2, h3, li) unido con doble salto."""
+    libro = epub.read_epub(str(ruta))
+    partes: list[str] = []
+    for item in libro.get_items_of_type(epub.ITEM_DOCUMENT):
+        try:
+            contenido = item.get_content()
+        except Exception as exc:
+            logger.warning("No se pudo leer un documento de %s: %s", ruta.name, exc)
+            continue
+        if not contenido:
+            continue
+        soup = BeautifulSoup(contenido, "html.parser")
+        for tag in soup.find_all(["p", "h1", "h2", "h3", "li"]):
+            texto = tag.get_text(" ", strip=True)
+            if texto:
+                partes.append(texto)
+    return "\n\n".join(partes)
+
+
+def leer_archivo(f: Path) -> str:
+    """Lee un .txt o .epub y devuelve su texto plano."""
+    ext = f.suffix.lower()
+    if ext == ".epub":
+        return leer_epub(f)
+    if ext == ".txt":
+        return f.read_text(encoding="utf-8", errors="ignore")
+    raise ValueError(f"Extensión no soportada: {ext}")
+
+
 def construir_indice() -> int:
     """Reconstruye el índice BM25 desde data/knowledge/libros/.
 
@@ -123,14 +155,25 @@ def construir_indice() -> int:
     try:
         _LIBROS_DIR.mkdir(parents=True, exist_ok=True)
         chunks: list[tuple[str, int, str]] = []
-        for ruta in sorted(_LIBROS_DIR.glob("*.txt")):
+        rutas = sorted(
+            p
+            for p in _LIBROS_DIR.iterdir()
+            if p.is_file() and p.suffix.lower() in (".txt", ".epub")
+        )
+        for ruta in rutas:
             try:
-                contenido = ruta.read_text(encoding="utf-8", errors="ignore")
-            except OSError as exc:
-                logger.warning("No se pudo leer %s: %s", ruta, exc)
+                contenido = leer_archivo(ruta)
+            except Exception as exc:
+                logger.warning(
+                    "No se pudo leer %s (se omite): %s", ruta.name, exc
+                )
                 continue
-            for n, fragmento in enumerate(_partir_en_fragmentos(contenido), start=1):
+            fragmentos = _partir_en_fragmentos(contenido)
+            for n, fragmento in enumerate(fragmentos, start=1):
                 chunks.append((ruta.stem, n, fragmento))
+            logger.info(
+                "Libro %s: %d fragmentos indexados.", ruta.name, len(fragmentos)
+            )
         if not chunks:
             _bm25 = None
             _chunks = []
