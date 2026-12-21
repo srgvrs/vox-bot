@@ -241,6 +241,35 @@ class Settings:
         "CHAT_CHARTS_ENABLED", "true"
     ).lower() in ("1", "true", "yes", "on")
 
+    # Fuentes sociales (Reddit / YouTube RSS) para el chatbot
+    reddit_user_agent: str = os.getenv(
+        "REDDIT_USER_AGENT",
+        "discord-bot/1.0 (social feeds; contact: bot@example.com)",
+    )
+    # Mapa tema -> fuentes. Fácil de ampliar: añade una entrada con
+    # "subreddits" (lista) y "youtube_channels" (lista de channel_id).
+    social_feeds: dict[str, dict[str, tuple[str, ...]]] = {
+        "arknights": {
+            "subreddits": ("arknights", "ArknightsMemes"),
+            "youtube_channels": (
+                "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
+            ),
+        },
+        "genshin": {
+            "subreddits": ("Genshin_Impact",),
+            "youtube_channels": (
+                "UCb9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB9jB",
+            ),
+        },
+    }
+    social_feeds_cache_minutes: int = _int("SOCIAL_FEEDS_CACHE_MINUTES", 30)
+    social_feeds_timeout_s: int = _int("SOCIAL_FEEDS_TIMEOUT_S", 8)
+    # TODO: X (Twitter) API v2 como fuente opcional. Si X_BEARER_TOKEN está
+    # vacío, la fuente queda desactivada.
+    x_bearer_token: str = field(
+        default_factory=lambda: os.getenv("X_BEARER_TOKEN", ""), repr=False
+    )
+
     # Búsqueda web con fetch de páginas (contexto real para el modelo)
     web_fetch_enabled: bool = os.getenv(
         "WEB_FETCH_ENABLED", "true"

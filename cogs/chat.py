@@ -15,6 +15,7 @@ from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
 from ai.client import AIChain, AIError, daily_usage
+from ai.social_feeds import fuentes_sociales
 from ai.web_search import (
     buscar_web,
     current_date_es,
@@ -60,12 +61,33 @@ TOOLS: list[dict[str, Any]] = [
                 "required": ["query"],
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fuentes_sociales",
+            "description": (
+                "Publicaciones recientes de comunidades y canales oficiales "
+                "de un juego o tema (Reddit, YouTube)"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tema": {
+                        "type": "string",
+                        "description": "Tema o juego (p. ej. 'arknights')",
+                    }
+                },
+                "required": ["tema"],
+            },
+        },
+    },
 ]
 
 # Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
 HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "web_search": web_search_tool,
+    "fuentes_sociales": fuentes_sociales,
 }
 
 # Máximo de fuentes que se añaden al final de la respuesta.
@@ -350,8 +372,14 @@ def _build_messages(
         "Reglas de búsqueda:\n"
         f"- Hoy es {current_date_es()}. Antes de responder sobre cualquier "
         "tema reciente, busca con web_search aunque creas saberlo.\n"
+        "- Escribe las queries de web_search en inglés e incluye el mes y "
+        "el año actuales (p. ej. 'Arknights news December 2026').\n"
+        "- Haz 2-3 búsquedas con ángulos distintos (noticias, anuncios "
+        "oficiales, comunidad) antes de responder.\n"
         "- 'Reciente' significa los últimos 30-60 días. Usa periodo='m' "
         "(o 'w'/'d' si es más específico).\n"
+        "- Si lo más reciente que encuentras tiene más de 60 días, "
+        "preséntalo con su fecha en lugar de decir que no hay nada.\n"
         "- Si los resultados son viejos (la herramienta antepone un AVISO) o "
         "solo son imágenes, dilo claramente y no rellenes con suposiciones.\n"
         "- Afirma solo lo que esté respaldado por los resultados devueltos "
