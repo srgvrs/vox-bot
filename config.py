@@ -62,6 +62,9 @@ class Settings:
     tavily_api_key: str = field(
         default_factory=lambda: os.getenv("TAVILY_API_KEY", ""), repr=False
     )
+    parallel_api_key: str = field(
+        default_factory=lambda: os.getenv("PARALLEL_API_KEY", ""), repr=False
+    )
 
     # Video
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
@@ -122,7 +125,10 @@ class Settings:
     gofile_expiry_hours: int = _int("GOFILE_EXPIRY_HOURS", 24)
     tmpfiles_expiry_hours: int = _int("TMPFILES_EXPIRY_HOURS", 24)
     worker_url: str = os.getenv("WORKER_URL", "").strip()
-    worker_secret: str = os.getenv("WORKER_SECRET", "").strip()
+    worker_secret: str = field(
+        default_factory=lambda: os.getenv("WORKER_SECRET", "").strip(),
+        repr=False,
+    )
     worker_umbral_min: int = _int("WORKER_UMBRAL_MIN", 30)
     storage_timeout_seconds: int = _int("STORAGE_TIMEOUT_SECONDS", 60)
     storage_max_retries: int = _int("STORAGE_MAX_RETRIES", 2)
