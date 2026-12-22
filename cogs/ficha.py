@@ -13,7 +13,7 @@ from discord.ext import commands
 
 import showdown.calculos as calculos
 import showdown.datos as datos
-import equipos
+import showdown.equipos as equipos
 import graficas
 import meta
 
