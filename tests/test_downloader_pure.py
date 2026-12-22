@@ -15,10 +15,40 @@ from media import downloader as dl
 
 
 def _patch_settings(**overrides):
-    """Sustituye dl.settings por un SimpleNamespace (settings es frozen)."""
+    """Sustituye settings en todos los módulos que lo leen (settings es frozen).
+
+    Tras el split de media/downloader.py, cada submódulo hace
+    `from config import settings`, así que hay que parchear el nombre en el
+    módulo donde se lee (ver docs/refactor_downloader.md §5).
+    """
+    from media import formats as _formats
+    from media import recompress as _recompress
+    from media import urls as _urls
+    from media import ytdlp as _ytdlp
+
     base = {f: getattr(dl.settings, f) for f in dl.settings.__dataclass_fields__}
     base.update(overrides)
-    return mock.patch.object(dl, "settings", SimpleNamespace(**base))
+    fake = SimpleNamespace(**base)
+
+    class _MultiPatch:
+        def __enter__(self):
+            self._patchers = [
+                mock.patch.object(dl, "settings", fake),
+                mock.patch.object(_urls, "settings", fake),
+                mock.patch.object(_formats, "settings", fake),
+                mock.patch.object(_ytdlp, "settings", fake),
+                mock.patch.object(_recompress, "settings", fake),
+            ]
+            for p in self._patchers:
+                p.start()
+            return fake
+
+        def __exit__(self, *exc):
+            for p in reversed(self._patchers):
+                p.stop()
+            return False
+
+    return _MultiPatch()
 
 
 # ---------------------------------------------------------------------------
