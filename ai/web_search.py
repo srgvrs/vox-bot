@@ -391,13 +391,26 @@ async def search_results(
             raw = await asyncio.to_thread(
                 _search_news_sync, effective_query, max_results
             )
+            logger.info(
+                "search_results: backend=ddgs.news query=%r raw=%d",
+                effective_query,
+                len(raw or []),
+            )
         except Exception:
-            logger.exception("Búsqueda de noticias falló para %r", query)
+            logger.exception(
+                "search_results: backend=ddgs.news falló query=%r",
+                effective_query,
+            )
             raw = []
     if not raw:
         try:
             raw = await asyncio.to_thread(
                 _search_sync, effective_query, max_results
+            )
+            logger.info(
+                "search_results: backend=ddgs.text query=%r raw=%d",
+                effective_query,
+                len(raw or []),
             )
         except Exception as exc:
             # "No results found" es un resultado normal, no un fallo real:
@@ -413,6 +426,12 @@ async def search_results(
             return []
 
     items = _normalize_results(raw)
+    logger.info(
+        "search_results: query=%r raw=%d normalizados=%d",
+        query,
+        len(raw or []),
+        len(items),
+    )
     if items:
         _results_cache.set(key, items)
     return items
@@ -711,6 +730,12 @@ async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
     if periodo not in _VALID_PERIODOS:
         periodo = _DEFAULT_PERIODO
 
+    logger.info(
+        "web_search_tool: inicio query=%r periodo=%r serper_key=%s",
+        query,
+        periodo,
+        bool(settings.serper_api_key),
+    )
     try:
         items, aviso = await _web_search_tool_results(query, periodo)
     except Exception as exc:  # red de seguridad: nunca propagar
@@ -718,6 +743,12 @@ async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
             "web_search_tool falló para %r: %s", query, exc
         )
         return f"ERROR: la búsqueda web falló ({type(exc).__name__})"
+    logger.info(
+        "web_search_tool: fin query=%r items=%d aviso=%s",
+        query,
+        len(items),
+        aviso,
+    )
 
     if not items:
         logger.warning(
@@ -844,6 +875,13 @@ async def _web_search_tool_results(
         try:
             results, provider_name = await chain.search(
                 query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS, tbs=tbs
+            )
+            logger.info(
+                "web_search_tool: cadena provider=%s tbs=%s query=%r raw=%d",
+                provider_name,
+                tbs,
+                query,
+                len(results or []),
             )
         except Exception as exc:
             logger.warning(
@@ -1126,14 +1164,27 @@ def _search_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     last_exc: Exception | None = None
     for backend in ("auto", "duckduckgo", "brave", "google"):
         try:
-            return DDGS().text(
+            result = DDGS().text(
                 query=query,
                 safesearch="moderate",
                 max_results=max_results,
                 backend=backend,
             )
+            logger.info(
+                "_search_sync: backend=%s query=%r raw=%d",
+                backend,
+                query,
+                len(result or []),
+            )
+            return result
         except Exception as exc:
             last_exc = exc
+            logger.warning(
+                "_search_sync: backend=%s query=%r error=%r",
+                backend,
+                query,
+                str(exc),
+            )
             if "no results" not in str(exc).lower():
                 # Error real (red, parseo, etc.): no tiene sentido probar
                 # otros backends.
@@ -1145,9 +1196,23 @@ def _search_sync(query: str, max_results: int) -> list[dict[str, Any]]:
 
 def _search_news_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     """Búsqueda en el endpoint de noticias de DDG (artículos reales con fecha)."""
-    return DDGS().news(
-        query=query,
-        safesearch="moderate",
-        max_results=max_results,
-        backend="auto",
+    try:
+        result = DDGS().news(
+            query=query,
+            safesearch="moderate",
+            max_results=max_results,
+            backend="auto",
+        )
+    except Exception as exc:
+        logger.warning(
+            "_search_news_sync: backend=ddgs.news query=%r error=%r",
+            query,
+            str(exc),
+        )
+        raise
+    logger.info(
+        "_search_news_sync: backend=ddgs.news query=%r raw=%d",
+        query,
+        len(result or []),
     )
+    return result
