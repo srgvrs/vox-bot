@@ -59,6 +59,9 @@ class Settings:
     serper_api_key: str = field(
         default_factory=lambda: os.getenv("SERPER_API_KEY", ""), repr=False
     )
+    tavily_api_key: str = field(
+        default_factory=lambda: os.getenv("TAVILY_API_KEY", ""), repr=False
+    )
 
     # Video
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
