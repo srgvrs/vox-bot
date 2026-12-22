@@ -61,7 +61,7 @@ def _candidatos_pokemon() -> dict[str, str]:
     """
     candidatos: dict[str, str] = {}
     try:
-        import datos
+        import showdown.datos as datos
 
         for _pid, entrada in datos.pokedex.items():
             if not isinstance(entrada, dict):

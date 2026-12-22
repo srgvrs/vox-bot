@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import datos
+import showdown.datos as datos
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def _fila_a_equipo(fila: sqlite3.Row) -> Equipo:
 
 def _validar_campos_opcionales(set_: dict[str, Any], idx: int) -> None:
     """Valida los campos opcionales nuevos (naturaleza, modo, nivel, EV/IV)."""
-    import calculos
+    import showdown.calculos as calculos
 
     naturaleza = set_.get("nature")
     if naturaleza is not None:

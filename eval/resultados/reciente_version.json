@@ -1,0 +1,278 @@
+{
+  "id": "reciente_version",
+  "tipo": "dato_reciente",
+  "pregunta": "¿Cuál es la última versión de Python estable este mes?",
+  "repeticiones": 5,
+  "resumen": {
+    "ok": 2,
+    "fallo_busqueda": 2,
+    "fallo_redaccion": 1
+  },
+  "registros": [
+    {
+      "consulta": "¿Cuál es la última versión de Python estable este mes?",
+      "resultados": [
+        {
+          "title": "Qué hay de nuevo en Python — Documentación de Python en Español -- 3.12.0",
+          "body": "Novedades de Python 3.12 · Resumen: aspectos destacados de la versión · Qué hay de nuevo en Python 3.11 · Qué hay de nuevo en Python 3.10 · Qué hay ...",
+          "href": "https://python-docs-es.readthedocs.io/es/3.12/whatsnew/",
+          "source": "",
+          "date": "21 nov 2024"
+        },
+        {
+          "title": "Llega Python 3.10 con varias novedades y mejoras muy esperadas",
+          "body": "La última versión estable de Python, la 3.10, ya está disponible, e incluye varias funciones de sintaxis y escritura que los desarrolladores ...",
+          "href": "https://www.muycomputerpro.com/2021/10/07/python-3-10-novedades",
+          "source": "",
+          "date": "7 oct 2021"
+        },
+        {
+          "title": "documentación de Python - 3.6.15",
+          "body": "Esta es la documentación de Python 3.6.15. Áreas de la documentación: Qué hay de nuevo en Python 3.6? o todos los \"Qué hay de nuevo\" desde 2.0. Tutorial",
+          "href": "https://docs.python.org/es/3.6/",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Lanzamiento de Python 3.12.2 y 3.11.8",
+          "body": "103 votes, 12 comments. Descarga Python 3.12.2 aquí: https://www.python.org/downloads/release/python-3122/ Descarga Python 3.11.8 aquí…",
+          "href": "https://www.reddit.com/r/Python/comments/1aksacb/python_3122_and_3118_released/?tl=es-419",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Python 2.7.18, la ultima versión correctiva de Python 2.7 y de la rama 2.x",
+          "body": "La Python Software Foundation dio a conocer hace algunos días el lanzamiento de la versión 2.7.18 de Python, siendo esta es la última versión de la rama ...",
+          "href": "https://blog.desdelinux.net/python-2-7-18-la-ultima-version-correctiva-de-python-2-7-y-de-la-rama-2-x/",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Instalación y gestión de versiones de Python",
+          "body": "Necesitas Python 3.11/3.12 o que coexistan con el Python ... Si no hay requisitos de compatibilidad especiales, se recomienda usar la última versión estable ...",
+          "href": "https://www.x-cmd.com/es/install/python/",
+          "source": "",
+          "date": ""
+        }
+      ],
+      "contexto": "[1] Qué hay de nuevo en Python — Documentación de Python en Español -- 3.12.0 (21 nov 2024)\nNovedades de Python 3.12 · Resumen: aspectos destacados de la versión · Qué hay de nuevo en Python 3.11 · Qué hay de nuevo en Python 3.10 · Qué hay ...\nhttps://python-docs-es.readthedocs.io/es/3.12/whatsnew/\n\n[2] Llega Python 3.10 con varias novedades y mejoras muy esperadas (7 oct 2021)\nLa última versión estable de Python, la 3.10, ya está disponible, e incluye varias funciones de sintaxis y escritura que los desarrolladores ...\nhttps://www.muycomputerpro.com/2021/10/07/python-3-10-novedades\n\n[3] documentación de Python - 3.6.15\nEsta es la documentación de Python 3.6.15. Áreas de la documentación: Qué hay de nuevo en Python 3.6? o todos los \"Qué hay de nuevo\" desde 2.0. Tutorial\nhttps://docs.python.org/es/3.6/\n\n[4] Lanzamiento de Python 3.12.2 y 3.11.8\n103 votes, 12 comments. Descarga Python 3.12.2 aquí: https://www.python.org/downloads/release/python-3122/ Descarga Python 3.11.8 aquí…\nhttps://www.reddit.com/r/Python/comments/1aksacb/python_3122_and_3118_released/?tl=es-419\n\n[5] Python 2.7.18, la ultima versión correctiva de Python 2.7 y de la rama 2.x\nLa Python Software Foundation dio a conocer hace algunos días el lanzamiento de la versión 2.7.18 de Python, siendo esta es la última versión de la rama ...\nhttps://blog.desdelinux.net/python-2-7-18-la-ultima-version-correctiva-de-python-2-7-y-de-la-rama-2-x/",
+      "modelo": "groq_openai:openai/gpt-oss-20b",
+      "respuesta": "No tengo datos actualizados de 2026, pero según la información que me has dado la última versión estable disponible en el contexto es **Python 3.12.2** (lanzada en noviembre de 2024). Si buscas la versión más reciente del mes actual, te recomendaría revisar el sitio oficial de Python (python.org) o la documentación oficial.",
+      "error": null,
+      "clasificacion": "ok",
+      "motivo": "respuesta correcta"
+    },
+    {
+      "consulta": "¿Cuál es la última versión de Python estable este mes?",
+      "resultados": [
+        {
+          "title": "Python 3.13: descarga e instalación gratuitas en Windows",
+          "body": "Python 3.13 · Publicado por. Python Software Foundation · Fecha de última actualización. 10/6/2026 · Tamaño aproximado. 111.8 MB · Categoría.",
+          "href": "https://apps.microsoft.com/detail/9pnrbtzxmb4z?hl=es-MX&gl=BO",
+          "source": "",
+          "date": "6 oct 2026"
+        },
+        {
+          "title": "Estado de las versiones de Python",
+          "body": "La rama main es actualmente la futura Python 3.16, y es la única que acepta nuevas funcionalidades. La última versión de cada Python se puede ...The latest release for each Python version can be found on the download ... This phase is also called maintenance mode or stable release.",
+          "href": "https://translate.google.com/translate?u=https://devguide.python.org/versions/&hl=es&sl=en&tl=es&client=srp",
+          "source": "",
+          "date": "27 may 2026"
+        },
+        {
+          "title": "¿Cuál es la versión estable 'de verdad' más reciente de Python en cuanto a compatibilidad con librerías? : r/learnpython",
+          "body": "Regreso a Python después de unos años. La última versión estable oficial es la 3.12, pero en el pasado me di cuenta de que a veces los desarrolladores ...",
+          "href": "https://www.reddit.com/r/learnpython/comments/1biqyik/what_is_the_true_latest_stable_version_of_python/?tl=es-419",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Nuevas versiones de Python [cerrada]",
+          "body": "Estoy empezando con Python y me instalé la versión 3.12 de la página oficial (www.python.org). He visto que Python no se actualiza sino que ...",
+          "href": "https://es.stackoverflow.com/questions/618874/nuevas-versiones-de-python",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Instalación de Python",
+          "body": "La última versión de Python 3.14 disponible actualmente (noviembre de 2026) ... Si el instalador detecta que ya está instalada la misma versión de Python ...",
+          "href": "https://www.mclibre.org/consultar/python/otros/python-instalacion.html",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Instalando la última versión de Python 3.14",
+          "body": "Downloading Python: https://www.python.org/downloads/ Uso de python en Windows: https://docs.python.org/3.14/using/windows.html Novedades de ...",
+          "href": "https://www.youtube.com/watch?v=iXS1TpILZi4",
+          "source": "",
+          "date": ""
+        }
+      ],
+      "contexto": "[1] Python 3.13: descarga e instalación gratuitas en Windows (6 oct 2026)\nPython 3.13 · Publicado por. Python Software Foundation · Fecha de última actualización. 10/6/2026 · Tamaño aproximado. 111.8 MB · Categoría.\nhttps://apps.microsoft.com/detail/9pnrbtzxmb4z?hl=es-MX&gl=BO\n\n[2] Estado de las versiones de Python (27 may 2026)\nLa rama main es actualmente la futura Python 3.16, y es la única que acepta nuevas funcionalidades. La última versión de cada Python se puede ...The latest release for each Python version can be found on the download ... This phase is also called maintenance mode or stable release.\nhttps://translate.google.com/translate?u=https://devguide.python.org/versions/&hl=es&sl=en&tl=es&client=srp\n\n[3] ¿Cuál es la versión estable 'de verdad' más reciente de Python en cuanto a compatibilidad con librerías? : r/learnpython\nRegreso a Python después de unos años. La última versión estable oficial es la 3.12, pero en el pasado me di cuenta de que a veces los desarrolladores ...\nhttps://www.reddit.com/r/learnpython/comments/1biqyik/what_is_the_true_latest_stable_version_of_python/?tl=es-419\n\n[4] Nuevas versiones de Python [cerrada]\nEstoy empezando con Python y me instalé la versión 3.12 de la página oficial (www.python.org). He visto que Python no se actualiza sino que ...\nhttps://es.stackoverflow.com/questions/618874/nuevas-versiones-de-python\n\n[5] Instalación de Python\nLa última versión de Python 3.14 disponible actualmente (noviembre de 2026) ... Si el instalador detecta que ya está instalada la misma versión de Python ...\nhttps://www.mclibre.org/consultar/python/otros/python-instalacion.html",
+      "modelo": "groq_openai:openai/gpt-oss-20b",
+      "respuesta": "La última versión estable de Python que salió este mes es la **Python 3.13** (lanzada el 10 de junio de 2026).",
+      "error": null,
+      "clasificacion": "ok",
+      "motivo": "respuesta correcta"
+    },
+    {
+      "consulta": "¿Cuál es la última versión de Python estable este mes?",
+      "resultados": [
+        {
+          "title": "Python Release Python 3.15.3 | Python.org",
+          "body": "Python 3.15.3 is the third maintenance release of 3.15, containing around 423 bugfixes, build improvements and documentation changes from 169 contributors since 3.15.2.",
+          "href": "https://www.python.org/downloads/latest/",
+          "source": "",
+          "date": "Dec 8, 2026"
+        },
+        {
+          "title": "Python 3.10.22, 3.11.17, 3.12.15, 3.13.16 and 3.14.8 are now ...",
+          "body": "Python 3.10.22 is the final release of Python 3.10. After five years, the series has reached end of life and will receive no further security updates. If you are still using Python 3.10, please plan your upgrade to a supported version. Python 3.11 remains in security-fix-only mode until October 2027, as described in PEP 664.",
+          "href": "https://blog.python.org/2026/10/python-31022-31117/",
+          "source": "",
+          "date": "Oct 1, 2026"
+        },
+        {
+          "title": "Status of Python versions",
+          "body": "The main branch is currently the future Python 3.16, and is the only branch that accepts new features. The latest release for each Python version can be found on the download page.",
+          "href": "http://devguide.python.org/versions/",
+          "source": "",
+          "date": "May 27, 2026"
+        },
+        {
+          "title": "Download Python | Python.org",
+          "body": "As of Python 3.11.4 and 3.12.0b1 (2023-05-23), release installer packages are signed with certificates issued to the Python Software Foundation (Apple Developer ID BMM5U3QVKW).",
+          "href": "https://www.python.org/downloads/?hl=ES",
+          "source": "",
+          "date": "Apr 19, 2021"
+        },
+        {
+          "title": "Novedades de Python 3.14 — documentación de Python - 3.14.11",
+          "body": "Python 3.14 es la última versión estable del lenguaje de programación Python, con una combinación de cambios en el lenguaje, la implementación y la biblioteca estándar.",
+          "href": "https://docs.python.org/es/3.14/whatsnew/3.14.html",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Python Releases for Windows",
+          "body": "Python>>> Downloads>>> Windows Python Releases for Windows Latest Python install manager - Python install manager 26.5 Latest Python 3 Release - Python 3.15.3",
+          "href": "https://www.python.org/downloads/windows/?hl=es",
+          "source": "",
+          "date": ""
+        }
+      ],
+      "contexto": "[1] Python Release Python 3.15.3 | Python.org (Dec 8, 2026)\nPython 3.15.3 is the third maintenance release of 3.15, containing around 423 bugfixes, build improvements and documentation changes from 169 contributors since 3.15.2.\nhttps://www.python.org/downloads/latest/\n\n[2] Python 3.10.22, 3.11.17, 3.12.15, 3.13.16 and 3.14.8 are now ... (Oct 1, 2026)\nPython 3.10.22 is the final release of Python 3.10. After five years, the series has reached end of life and will receive no further security updates. If you are still using Python 3.10, please plan your upgrade to a supported version. Python 3.11 remains in security-fix-only mode until October 2027, as described in PEP 664.\nhttps://blog.python.org/2026/10/python-31022-31117/\n\n[3] Status of Python versions (May 27, 2026)\nThe main branch is currently the future Python 3.16, and is the only branch that accepts new features. The latest release for each Python version can be found on the download page.\nhttp://devguide.python.org/versions/\n\n[4] Download Python | Python.org (Apr 19, 2021)\nAs of Python 3.11.4 and 3.12.0b1 (2023-05-23), release installer packages are signed with certificates issued to the Python Software Foundation (Apple Developer ID BMM5U3QVKW).\nhttps://www.python.org/downloads/?hl=ES\n\n[5] Novedades de Python 3.14 — documentación de Python - 3.14.11\nPython 3.14 es la última versión estable del lenguaje de programación Python, con una combinación de cambios en el lenguaje, la implementación y la biblioteca estándar.\nhttps://docs.python.org/es/3.14/whatsnew/3.14.html",
+      "modelo": "groq_openai:openai/gpt-oss-20b",
+      "respuesta": "La última versión estable de Python que se lanzó este mes es **Python 3.15.3** (lanzada el 8 de diciembre de 2026).",
+      "error": null,
+      "clasificacion": "fallo_redaccion",
+      "motivo": "el dato estaba en el contexto pero no en la respuesta"
+    },
+    {
+      "consulta": "¿Cuál es la última versión de Python estable este mes?",
+      "resultados": [
+        {
+          "title": "Llega Python 3.10 con varias novedades y mejoras muy esperadas",
+          "body": "La última versión estable de Python, la 3.10, ya está disponible, e incluye varias funciones de sintaxis y escritura que los desarrolladores ...",
+          "href": "https://www.muycomputerpro.com/2021/10/07/python-3-10-novedades",
+          "source": "",
+          "date": "7 oct 2021"
+        },
+        {
+          "title": "Cómo comprobar la versión de Python e instalar la última : r/learnpython",
+          "body": "Por favor, ayúdame a escribir un código para comprobar qué versión de Python está instalada en un sistema macOS y, si no está instalada, instalar ...",
+          "href": "https://www.reddit.com/r/learnpython/comments/uhytwf/how_to_check_python_version_and_install_latest_one/?tl=es-es",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Python",
+          "body": "La última versión estable del lenguaje es la 3.2.2. Python es considerado como la \"oposición leal\" a Perl, lenguaje con el cual mantiene una rivalidad amistosa ...",
+          "href": "https://www.ecured.cu/Python",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "TIENES Que SABER Esto Sobre LA NUEVA ACTUALIZACION de Python 3.11",
+          "body": "Quiero hablarte de las ventajas de la nueva actualizacion de python 3.11 y como van a ayudarte a progrmar aplicaciones utilizando python.",
+          "href": "https://www.youtube.com/watch?v=-WmWIQ-491g",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Qué hay de nuevo en Python 3.8 — documentación de Python - 3.8.20",
+          "body": "Este artículo explica las nuevas características de Python 3.8, en comparación con 3.7. Para obtener los detalles completos, consultar el ...",
+          "href": "https://docs.python.org/es/3.8/whatsnew/3.8.html",
+          "source": "",
+          "date": "3 ago 2020"
+        },
+        {
+          "title": "¿Alguien sabe cuál es la mejor versión de Python para usar en una máquina Windows 7 de baja calidad? : r/learnpython",
+          "body": "Estoy atascado usando una computadora terriblemente mala por ahora, pero la uso a diario. Hablando de acción dual core dulce. CUATRO gigas de RAM. ...",
+          "href": "https://www.reddit.com/r/learnpython/comments/qia1gx/does_anybody_know_the_best_version_of_python_to/?tl=es-es",
+          "source": "",
+          "date": ""
+        }
+      ],
+      "contexto": "[1] Llega Python 3.10 con varias novedades y mejoras muy esperadas (7 oct 2021)\nLa última versión estable de Python, la 3.10, ya está disponible, e incluye varias funciones de sintaxis y escritura que los desarrolladores ...\nhttps://www.muycomputerpro.com/2021/10/07/python-3-10-novedades\n\n[2] Cómo comprobar la versión de Python e instalar la última : r/learnpython\nPor favor, ayúdame a escribir un código para comprobar qué versión de Python está instalada en un sistema macOS y, si no está instalada, instalar ...\nhttps://www.reddit.com/r/learnpython/comments/uhytwf/how_to_check_python_version_and_install_latest_one/?tl=es-es\n\n[3] Python\nLa última versión estable del lenguaje es la 3.2.2. Python es considerado como la \"oposición leal\" a Perl, lenguaje con el cual mantiene una rivalidad amistosa ...\nhttps://www.ecured.cu/Python\n\n[4] TIENES Que SABER Esto Sobre LA NUEVA ACTUALIZACION de Python 3.11\nQuiero hablarte de las ventajas de la nueva actualizacion de python 3.11 y como van a ayudarte a progrmar aplicaciones utilizando python.\nhttps://www.youtube.com/watch?v=-WmWIQ-491g\n\n[5] Qué hay de nuevo en Python 3.8 — documentación de Python - 3.8.20 (3 ago 2020)\nEste artículo explica las nuevas características de Python 3.8, en comparación con 3.7. Para obtener los detalles completos, consultar el ...\nhttps://docs.python.org/es/3.8/whatsnew/3.8.html",
+      "modelo": "groq_openai:openai/gpt-oss-20b",
+      "respuesta": "No tengo datos sobre la última versión estable de Python de este mes. Si quieres saberlo, lo mejor es visitar el sitio oficial de Python o consultar su blog de lanzamientos.",
+      "error": null,
+      "clasificacion": "fallo_busqueda",
+      "motivo": "ningún dato esperado apareció en el contexto"
+    },
+    {
+      "consulta": "¿Cuál es la última versión de Python estable este mes?",
+      "resultados": [
+        {
+          "title": "Qué hay de nuevo en Python 2.6 — documentación de Python - 3.10.22",
+          "body": "El ciclo de desarrollo de las versiones 2.6 y 3.0 de Python se sincronizó, y las versiones alfa y beta de ambos lanzamientos se realizaron los ...",
+          "href": "https://docs.python.org/es/3.10/whatsnew/2.6.html",
+          "source": "",
+          "date": "11 oct 2026"
+        },
+        {
+          "title": "Que hay de nuevo en Python 3.7 — documentación de Python - 3.8.20",
+          "body": "... esta versión aún requerirá la recreación de entornos virtuales para obtener los nuevos scripts. Cambios notables en Python 3.7.6¶. Debido a ...",
+          "href": "https://docs.python.org/es/3.8/whatsnew/3.7.html",
+          "source": "",
+          "date": "3 ago 2020"
+        },
+        {
+          "title": "¿Por qué hay tres versiones estables de Python? (2.7, 3.6 y 3.7)",
+          "body": "Los sistemas operativos como Debian solo tienen una «versión estable» de su producto. He visto que Python tiene tanto la 3.6 como la 3.7 marcadas ...",
+          "href": "https://www.reddit.com/r/Python/comments/an1it2/why_three_stable_releases_of_python_27_36_37/?tl=es-es",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Cómo Instalar Python En Windows (2026)",
+          "body": "Cómo Instalar Python En Windows (2026) En este vídeo te muestro exactamente Cómo Instalar Python En Windows (2026) ¡Suscríbase a Soluciones ...",
+          "href": "https://www.youtube.com/watch?v=WjTSpIy3bn4",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "Qué hay de nuevo en Python 3.7 — documentación de Python - 3.15.2",
+          "body": "Python ha verificado tradicionalmente la actualización de los archivos de caché de código de bytes (es decir, archivos .pyc ) comparando los metadatos de origen ...",
+          "href": "https://docs.python.org/es/3/whatsnew/3.7.html",
+          "source": "",
+          "date": ""
+        },
+        {
+          "title": "¿Debería descargar siempre la versión más reciente de Python? : r/learnpython",
+          "body": "Tal como dice el título. Python ha tenido numerosas versiones lanzadas desde que lo instalé por primera vez hace casi dos años. Dicho esto, ¿debería ...",
+          "href": "https://www.reddit.com/r/learnpython/comments/qlw4hu/should_i_always_download_the_newest_version_of/?tl=es-es",
+          "source": "",
+          "date": ""
+        }
+      ],
+      "contexto": "[1] Qué hay de nuevo en Python 2.6 — documentación de Python - 3.10.22 (11 oct 2026)\nEl ciclo de desarrollo de las versiones 2.6 y 3.0 de Python se sincronizó, y las versiones alfa y beta de ambos lanzamientos se realizaron los ...\nhttps://docs.python.org/es/3.10/whatsnew/2.6.html\n\n[2] Que hay de nuevo en Python 3.7 — documentación de Python - 3.8.20 (3 ago 2020)\n... esta versión aún requerirá la recreación de entornos virtuales para obtener los nuevos scripts. Cambios notables en Python 3.7.6¶. Debido a ...\nhttps://docs.python.org/es/3.8/whatsnew/3.7.html\n\n[3] ¿Por qué hay tres versiones estables de Python? (2.7, 3.6 y 3.7)\nLos sistemas operativos como Debian solo tienen una «versión estable» de su producto. He visto que Python tiene tanto la 3.6 como la 3.7 marcadas ...\nhttps://www.reddit.com/r/Python/comments/an1it2/why_three_stable_releases_of_python_27_36_37/?tl=es-es\n\n[4] Cómo Instalar Python En Windows (2026)\nCómo Instalar Python En Windows (2026) En este vídeo te muestro exactamente Cómo Instalar Python En Windows (2026) ¡Suscríbase a Soluciones ...\nhttps://www.youtube.com/watch?v=WjTSpIy3bn4\n\n[5] Qué hay de nuevo en Python 3.7 — documentación de Python - 3.15.2\nPython ha verificado tradicionalmente la actualización de los archivos de caché de código de bytes (es decir, archivos .pyc ) comparando los metadatos de origen ...\nhttps://docs.python.org/es/3/whatsnew/3.7.html",
+      "modelo": "groq_openai:openai/gpt-oss-20b",
+      "respuesta": "No tengo datos actualizados sobre la última versión estable de Python para este mes. Si necesitas la información más reciente, lo mejor es consultar el sitio oficial de Python o el repositorio de releases en GitHub.",
+      "error": null,
+      "clasificacion": "fallo_busqueda",
+      "motivo": "ningún dato esperado apareció en el contexto"
+    }
+  ]
+}

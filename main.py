@@ -16,7 +16,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-import datos as datos_module
+import showdown.datos as datos_module
 import meta as meta_module
 from ai.knowledge import construir_indice
 from config import settings
