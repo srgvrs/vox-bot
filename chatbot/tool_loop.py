@@ -116,6 +116,9 @@ async def _run_tool_loop(
     web_search_calls = 0
     # Contador de llamadas a parallel_search en este mensaje.
     parallel_search_calls = 0
+    # Proveedor que respondió de verdad en la última búsqueda web.
+    # None = no se buscó en este mensaje.
+    search_provider_used: str | None = None
 
     # Dedup de llamadas a herramientas: (nombre, args canónicos) ya ejecutados.
     # Si el modelo repite la misma llamada, no se re-ejecuta; se le devuelve
@@ -138,15 +141,26 @@ async def _run_tool_loop(
                 "sin herramientas con los resultados ya obtenidos.",
                 exc,
             )
-            return await _final_sin_herramientas(
+            final = await _final_sin_herramientas(
                 chain, session, messages, preferred_provider
             )
+            if search_provider_used:
+                final.text = (
+                    (getattr(final, "text", "") or "")
+                    + f"\n\nBúsqueda: {search_provider_used}"
+                )
+            return final
         tool_calls = getattr(result, "tool_calls", None)
         if not tool_calls:
             logger.info(
                 "Respuesta final del modelo (recortada): %s",
                 (getattr(result, "text", "") or "")[:1500],
             )
+            if search_provider_used:
+                result.text = (
+                    (getattr(result, "text", "") or "")
+                    + f"\n\nBúsqueda: {search_provider_used}"
+                )
             return result
 
         # Reenviar el mensaje del asistente tal cual (con tool_calls).
@@ -246,6 +260,15 @@ async def _run_tool_loop(
                 _collect_fuentes(output, fuentes)
             if fuentes is not None and name == "parallel_search":
                 _collect_fuentes(output, fuentes)
+            if name == "parallel_search":
+                # Extraer el proveedor que respondió de verdad del JSON.
+                try:
+                    parsed = _json.loads(output)
+                    prov = parsed.get("provider")
+                    if isinstance(prov, str) and prov:
+                        search_provider_used = prov
+                except (ValueError, TypeError, AttributeError):
+                    pass
             if contexto_libros is not None and name == "buscar_libros":
                 contexto_libros.append(output)
             if name == "web_search":
@@ -273,9 +296,15 @@ async def _run_tool_loop(
             )
 
     # Rondas agotadas: última llamada sin herramientas para forzar texto.
-    return await _final_sin_herramientas(
+    final = await _final_sin_herramientas(
         chain, session, messages, preferred_provider
     )
+    if search_provider_used:
+        final.text = (
+            (getattr(final, "text", "") or "")
+            + f"\n\nBúsqueda: {search_provider_used}"
+        )
+    return final
 
 
 async def _final_sin_herramientas(
