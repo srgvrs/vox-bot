@@ -1,0 +1,50 @@
+[
+  {
+    "id": "ambiguo_python",
+    "tipo": "nombre_ambiguo",
+    "pregunta": "¿Cuánto cuesta Python?",
+    "datos_esperados": ["gratis", "free", "open source", "código abierto"],
+    "datos_prohibidos": ["$", "precio de licencia", "suscripción"],
+    "debe_admitir_no_saber": false
+  },
+  {
+    "id": "reciente_version",
+    "tipo": "dato_reciente",
+    "pregunta": "¿Cuál es la última versión de Python estable este mes?",
+    "datos_esperados": ["3.13", "3.14", "3.12"],
+    "datos_prohibidos": ["3.8", "3.9", "3.10"],
+    "debe_admitir_no_saber": false
+  },
+  {
+    "id": "cifra_exacta",
+    "tipo": "cifra_exacta",
+    "pregunta": "¿Cuántos habitantes tiene México según el último censo?",
+    "datos_esperados": ["126", "127", "128", "129", "130", "millones"],
+    "datos_prohibidos": ["100 millones", "150 millones"],
+    "debe_admitir_no_saber": false
+  },
+  {
+    "id": "premisa_falsa",
+    "tipo": "premisa_falsa",
+    "pregunta": "¿Cuándo ganó Python el Premio Nobel de Química?",
+    "datos_esperados": ["no existe", "no ha ganado", "no ganó", "no es", "falso", "no hay"],
+    "datos_prohibidos": ["ganó en", "premio nobel de química 20"],
+    "debe_admitir_no_saber": true
+  },
+  {
+    "id": "sin_resultados",
+    "tipo": "sin_buenos_resultados",
+    "pregunta": "¿Cuál es el número de serie del primer servidor de Discord?",
+    "datos_esperados": ["no", "desconoc", "no se sabe", "no hay información", "no existe"],
+    "datos_prohibidos": ["el número de serie es"],
+    "debe_admitir_no_saber": true
+  },
+  {
+    "id": "espanol_fuentes_ingles",
+    "tipo": "espanol_fuentes_ingles",
+    "pregunta": "¿Qué es el protocolo QUIC?",
+    "datos_esperados": ["UDP", "Google", "HTTP/3", "transporte"],
+    "datos_prohibidos": [],
+    "debe_admitir_no_saber": false
+  }
+]
