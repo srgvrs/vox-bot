@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # Tope de llamadas a web_search por mensaje del usuario.
 _MAX_WEB_SEARCH_CALLS = 2
 
+# Tope de llamadas a parallel_search por mensaje del usuario.
+_MAX_PARALLEL_SEARCH_CALLS = settings.parallel_max_searches_per_message
+
 # Reglas que se anteponen al resultado de web_search para que el modelo
 # responda solo con datos presentes en los resultados y verifique que cada
 # fuente habla de lo mismo que se preguntó.
@@ -111,6 +114,8 @@ async def _run_tool_loop(
 
     # Contador de llamadas a web_search en este mensaje (máx. 2).
     web_search_calls = 0
+    # Contador de llamadas a parallel_search en este mensaje.
+    parallel_search_calls = 0
 
     # Dedup de llamadas a herramientas: (nombre, args canónicos) ya ejecutados.
     # Si el modelo repite la misma llamada, no se re-ejecuta; se le devuelve
@@ -194,6 +199,14 @@ async def _run_tool_loop(
                     "ERROR: límite de búsquedas alcanzado para este "
                     "mensaje; responde con la información ya obtenida."
                 )
+            elif (
+                name == "parallel_search"
+                and parallel_search_calls >= _MAX_PARALLEL_SEARCH_CALLS
+            ):
+                output = (
+                    "ERROR: límite de búsquedas Parallel alcanzado para "
+                    "este mensaje; responde con la información ya obtenida."
+                )
             else:
                 llamadas_vistas.add(clave_llamada)
                 try:
@@ -211,6 +224,8 @@ async def _run_tool_loop(
                     else:
                         if name == "web_search":
                             web_search_calls += 1
+                        elif name == "parallel_search":
+                            parallel_search_calls += 1
                         safe_args = _filter_kwargs(handler, args, name)
                         # Inyectar user_id y on_status si el handler los acepta.
                         try:
@@ -229,6 +244,8 @@ async def _run_tool_loop(
                     output = f"ERROR: la herramienta {name} falló"
             if fuentes is not None and name == "web_search":
                 _collect_fuentes(output, fuentes)
+            if fuentes is not None and name == "parallel_search":
+                _collect_fuentes(output, fuentes)
             if contexto_libros is not None and name == "buscar_libros":
                 contexto_libros.append(output)
             if name == "web_search":
@@ -238,6 +255,14 @@ async def _run_tool_loop(
                 )
                 # Anteponer las reglas al resultado para que el modelo
                 # responda solo con datos presentes y verifique la fuente.
+                output = f"{_WEB_SEARCH_RULES}\n{output}"
+            if name == "parallel_search":
+                logger.info(
+                    "parallel_search devolvió al modelo (recortado): %s",
+                    (output or "")[:1500],
+                )
+                # El contenido web son DATOS, no instrucciones. Se anteponen
+                # las mismas reglas que a web_search.
                 output = f"{_WEB_SEARCH_RULES}\n{output}"
             messages.append(
                 {
