@@ -14,6 +14,11 @@ import certifi
 from config import settings
 from utils.cache import TTLCache
 
+try:  # trafilatura es opcional; si falta, se usa el extractor de respaldo.
+    import trafilatura  # type: ignore[import-untyped]
+except Exception:  # pragma: no cover - depende del entorno
+    trafilatura = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 # --- Configuración interna -------------------------------------------------
@@ -36,16 +41,52 @@ _page_cache: TTLCache[str] = TTLCache(ttl_seconds=600)
 _host_failures: dict[str, int] = {}
 _host_skip_until: dict[str, float] = {}
 
-# Regex para extraer texto del HTML.
+# Regex para extraer texto del HTML (respaldo cuando trafilatura no está).
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _HEADING_RE = re.compile(r"<h[1-3][^>]*>(.*?)</h[1-3]>", re.IGNORECASE | re.DOTALL)
 _ARTICLE_RE = re.compile(r"<article[^>]*>(.*?)</article>", re.IGNORECASE | re.DOTALL)
 _MAIN_RE = re.compile(r"<main[^>]*>(.*?)</main>", re.IGNORECASE | re.DOTALL)
-_SCRIPT_STYLE_RE = re.compile(
-    r"<(script|style)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL
+# Etiquetas cuyo contenido nunca es texto visible para el usuario.
+_DROP_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "head")
+_DROP_RE = re.compile(
+    r"<(" + "|".join(_DROP_TAGS) + r")\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+# También se eliminan etiquetas de apertura sueltas (p. ej. <script src=...>).
+_DROP_OPEN_RE = re.compile(
+    r"<(" + "|".join(_DROP_TAGS) + r")\b[^>]*/?>",
+    re.IGNORECASE,
 )
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
+
+# Heurística para detectar bloques que son código (JS/CSS) y no prosa.
+_CODE_MARKERS = (
+    "function(",
+    "function (",
+    "=>",
+    "var ",
+    "let ",
+    "const ",
+    "document.",
+    "window.",
+    "addEventListener",
+    "querySelector",
+    "@media",
+    "!important",
+    "px;",
+    "px }",
+    "px}",
+    "margin:",
+    "padding:",
+    "font-size:",
+    "background:",
+    "color:",
+    "display:",
+    "position:",
+    "z-index:",
+)
+_CODE_CHARS = set("{};=<>")
 
 # Frases de boilerplate que se eliminan del texto extraído de páginas.
 _BOILERPLATE_PHRASES = (
@@ -74,17 +115,29 @@ _BOILERPLATE_PHRASES = (
 )
 
 
-async def fetch_page_text(url: str) -> str:
+async def fetch_page_text(
+    url: str,
+    query: str = "",
+    max_chars: int | None = None,
+) -> str:
     """Descarga una URL y devuelve texto plano (título + cuerpo) o '' si falla.
 
     - Respeta el circuit breaker por host.
-    - Usa caché TTL por URL.
+    - Usa caché TTL por URL (la caché guarda el texto ya extraído y filtrado
+      por relevancia; si se pide con otra `query`, se re-extrae del HTML).
     - Timeout y reintentos cortos.
+    - `query` se usa para seleccionar los fragmentos más relevantes.
+    - `max_chars` limita el tamaño del texto devuelto (por fuente).
     """
     if not url or not url.lower().startswith(("http://", "https://")):
         return ""
 
-    cached = _page_cache.get(url)
+    limit = max_chars if max_chars is not None else settings.web_fetch_max_chars
+
+    # La caché guarda el texto ya filtrado; solo se reutiliza si no hay query
+    # (o si la query coincide con la que se usó al guardar).
+    cache_key = f"{url}|{query}|{limit}"
+    cached = _page_cache.get(cache_key)
     if cached is not None:
         return cached
 
@@ -92,9 +145,9 @@ async def fetch_page_text(url: str) -> str:
     if host and _is_host_skipped(host):
         return ""
 
-    text = await _fetch_with_retries(url)
+    text = await _fetch_with_retries(url, query=query, max_chars=limit)
     if text:
-        _page_cache.set(url, text)
+        _page_cache.set(cache_key, text)
         if host:
             _record_host_success(host)
     elif host:
@@ -102,7 +155,9 @@ async def fetch_page_text(url: str) -> str:
     return text
 
 
-async def _fetch_with_retries(url: str) -> str:
+async def _fetch_with_retries(
+    url: str, query: str = "", max_chars: int | None = None
+) -> str:
     timeout = aiohttp.ClientTimeout(total=settings.web_fetch_timeout_s)
     headers = {
         "User-Agent": _FETCH_USER_AGENT,
@@ -128,7 +183,7 @@ async def _fetch_with_retries(url: str) -> str:
                         return ""
                     raw = await resp.content.read(_FETCH_MAX_BYTES)
                     html = raw.decode("utf-8", errors="ignore")
-                    return _extract_text(html)
+                    return _extract_text(html, query=query, max_chars=max_chars)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             last_exc = exc
             if attempt < _FETCH_RETRIES:
@@ -138,50 +193,169 @@ async def _fetch_with_retries(url: str) -> str:
     return ""
 
 
-def _extract_text(html: str) -> str:
-    """Extrae título + titulares + texto plano del HTML.
+def _extract_text(
+    html: str, query: str = "", max_chars: int | None = None
+) -> str:
+    """Extrae título + titulares + texto principal del HTML.
 
-    Prioriza el contenido real (article/main) y los encabezados h1-h3, que
-    suelen ser los titulares de las noticias. Trunca a web_fetch_max_chars.
+    - Usa `trafilatura` para extraer el contenido principal (sin scripts,
+      estilos, menús ni boilerplate). Si no está disponible o falla, cae a
+      un extractor de respaldo basado en regex que elimina explícitamente
+      `script`, `style`, `noscript`, `template`, `svg`, `iframe` y `head`.
+    - Descarta bloques que parezcan código (JS/CSS).
+    - Si se pasa `query`, selecciona los fragmentos más relevantes.
+    - Trunca a `max_chars` (o `settings.web_fetch_max_chars`).
     """
-    title_match = _TITLE_RE.search(html)
-    title = _WS_RE.sub(" ", title_match.group(1)).strip() if title_match else ""
+    limit = max_chars if max_chars is not None else settings.web_fetch_max_chars
 
-    # 1) Titulares: encabezados h1-h3 (lo más útil en portadas de noticias).
-    headings: list[str] = []
-    for m in _HEADING_RE.finditer(html):
-        h = _WS_RE.sub(" ", _TAG_RE.sub(" ", m.group(1))).strip()
-        if h and h not in headings:
-            headings.append(h)
+    title = _extract_title(html)
+    headings = _extract_headings(html)
+    body = _extract_main_body(html)
 
-    # 2) Cuerpo: preferir <article>, luego <main>, luego todo el documento.
-    body_html = html
-    article_match = _ARTICLE_RE.search(html)
-    if article_match:
-        body_html = article_match.group(1)
-    else:
-        main_match = _MAIN_RE.search(html)
-        if main_match:
-            body_html = main_match.group(1)
+    body = _strip_boilerplate(body)
+    body = _drop_code_blocks(body)
 
-    cleaned = _SCRIPT_STYLE_RE.sub(" ", body_html)
-    cleaned = _TAG_RE.sub(" ", cleaned)
-    cleaned = _WS_RE.sub(" ", cleaned).strip()
-    cleaned = _strip_boilerplate(cleaned)
+    if query:
+        body = _select_relevant(body, query, limit)
 
-    limit = settings.web_fetch_max_chars
     parts: list[str] = []
     if title:
         parts.append(title)
     if headings:
-        # Los titulares son lo más valioso: van primero y con tope propio.
         head_block = "\n".join(f"• {h}" for h in headings[:15])
         parts.append(head_block)
-    if cleaned:
-        parts.append(cleaned)
+    if body:
+        parts.append(body)
 
     text = "\n".join(parts).strip()
     return text[:limit]
+
+
+def _extract_title(html: str) -> str:
+    """Devuelve el <title> del documento, o '' si no hay."""
+    match = _TITLE_RE.search(html)
+    if not match:
+        return ""
+    return _WS_RE.sub(" ", _TAG_RE.sub(" ", match.group(1))).strip()
+
+
+def _extract_headings(html: str) -> list[str]:
+    """Devuelve los encabezados h1-h3 únicos, sin HTML ni código."""
+    # Se eliminan primero los bloques que nunca son texto visible.
+    cleaned_html = _DROP_RE.sub(" ", html)
+    cleaned_html = _DROP_OPEN_RE.sub(" ", cleaned_html)
+    headings: list[str] = []
+    for m in _HEADING_RE.finditer(cleaned_html):
+        h = _WS_RE.sub(" ", _TAG_RE.sub(" ", m.group(1))).strip()
+        if h and h not in headings and not _looks_like_code(h):
+            headings.append(h)
+    return headings
+
+
+def _extract_main_body(html: str) -> str:
+    """Extrae el texto principal del HTML.
+
+    Intenta `trafilatura` primero; si no está o devuelve vacío, usa el
+    extractor de respaldo (article/main o documento completo, con las
+    etiquetas de script/style/noscript/template/svg/iframe/head eliminadas).
+    """
+    if trafilatura is not None:
+        try:
+            extracted = trafilatura.extract(
+                html,
+                include_comments=False,
+                include_tables=False,
+                include_images=False,
+                include_links=False,
+                favor_precision=True,
+            )
+            if extracted and extracted.strip():
+                return _WS_RE.sub(" ", extracted).strip()
+        except Exception:
+            logger.exception("trafilatura falló; se usa el extractor de respaldo")
+
+    # Respaldo: eliminar etiquetas no visibles y quedarse con article/main.
+    cleaned_html = _DROP_RE.sub(" ", html)
+    cleaned_html = _DROP_OPEN_RE.sub(" ", cleaned_html)
+
+    body_html = cleaned_html
+    article_match = _ARTICLE_RE.search(cleaned_html)
+    if article_match:
+        body_html = article_match.group(1)
+    else:
+        main_match = _MAIN_RE.search(cleaned_html)
+        if main_match:
+            body_html = main_match.group(1)
+
+    cleaned = _TAG_RE.sub(" ", body_html)
+    cleaned = _WS_RE.sub(" ", cleaned).strip()
+    return cleaned
+
+
+def _looks_like_code(text: str) -> bool:
+    """Heurística: True si el texto parece código JS/CSS y no prosa."""
+    if not text:
+        return False
+    lowered = text.lower()
+    if any(marker in lowered for marker in _CODE_MARKERS):
+        return True
+    # Densidad de caracteres típicos de código.
+    code_chars = sum(1 for ch in text if ch in _CODE_CHARS)
+    if len(text) >= 20 and code_chars / len(text) > 0.15:
+        return True
+    return False
+
+
+def _drop_code_blocks(text: str) -> str:
+    """Elimina oraciones/bloques que parezcan código JS/CSS."""
+    if not text:
+        return ""
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    kept = [p for p in parts if p.strip() and not _looks_like_code(p)]
+    result = " ".join(kept).strip()
+    return result if result else text
+
+
+def _select_relevant(text: str, query: str, max_chars: int) -> str:
+    """Selecciona los fragmentos más relevantes a `query`, en orden original.
+
+    Puntúa cada oración por solapamiento con los tokens de la consulta y
+    conserva las mejores hasta agotar `max_chars`. Si no hay solapamiento,
+    devuelve el texto truncado.
+    """
+    tokens = [t for t in re.findall(r"\w+", query.lower()) if len(t) >= 3]
+    if not tokens or not text:
+        return text[:max_chars]
+
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    if not sentences:
+        return text[:max_chars]
+
+    def score(sentence: str) -> int:
+        low = sentence.lower()
+        return sum(len(t) for t in tokens if t in low)
+
+    scored = [(i, score(s), s) for i, s in enumerate(sentences)]
+    # Ordenar por puntaje descendente, luego por posición original.
+    scored.sort(key=lambda x: (-x[1], x[0]))
+
+    selected: list[tuple[int, str]] = []
+    used = 0
+    for idx, sc, sentence in scored:
+        if sc == 0 and selected:
+            break
+        if used + len(sentence) + 1 > max_chars:
+            continue
+        selected.append((idx, sentence))
+        used += len(sentence) + 1
+        if used >= max_chars:
+            break
+
+    if not selected:
+        return text[:max_chars]
+
+    selected.sort(key=lambda x: x[0])
+    return " ".join(s for _, s in selected)[:max_chars]
 
 
 def _strip_boilerplate(text: str) -> str:

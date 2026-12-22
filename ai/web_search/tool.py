@@ -342,7 +342,12 @@ async def _enrich_and_order(
     fetch_targets = _rank_by_query(fetch_targets, query)[:_FETCH_TOP_N]
     if fetch_targets:
         results = await asyncio.gather(
-            *(fetch_page_text(it["href"]) for it in fetch_targets),
+            *(
+                fetch_page_text(
+                    it["href"], query=query, max_chars=_FETCH_MAX_CHARS
+                )
+                for it in fetch_targets
+            ),
             return_exceptions=True,
         )
         for it, res in zip(fetch_targets, results):
