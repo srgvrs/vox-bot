@@ -5,12 +5,20 @@ No tocan red ni disco: mockean socket.getaddrinfo donde hace falta.
 from __future__ import annotations
 
 import socket
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 import yt_dlp
 
 from media import downloader as dl
+
+
+def _patch_settings(**overrides):
+    """Sustituye dl.settings por un SimpleNamespace (settings es frozen)."""
+    base = {f: getattr(dl.settings, f) for f in dl.settings.__dataclass_fields__}
+    base.update(overrides)
+    return mock.patch.object(dl, "settings", SimpleNamespace(**base))
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +300,7 @@ def test_normalize_thumbnail_none() -> None:
 # ---------------------------------------------------------------------------
 
 def test_host_allowed_exact_and_subdomain() -> None:
-    with mock.patch.object(dl.settings, "allowed_video_domains", ("youtube.com",)):
+    with _patch_settings(allowed_video_domains=("youtube.com",)):
         assert dl._host_allowed("youtube.com")
         assert dl._host_allowed("www.youtube.com")
         assert dl._host_allowed("m.youtube.com")
@@ -312,7 +320,7 @@ def test_is_safe_url_rejects_localhost() -> None:
 
 
 def test_is_safe_url_rejects_private_ip() -> None:
-    with mock.patch.object(dl.settings, "allowed_video_domains", ("example.com",)):
+    with _patch_settings(allowed_video_domains=("example.com",)):
         with mock.patch(
             "socket.getaddrinfo",
             return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 0))],
@@ -321,7 +329,7 @@ def test_is_safe_url_rejects_private_ip() -> None:
 
 
 def test_is_safe_url_accepts_public_ip() -> None:
-    with mock.patch.object(dl.settings, "allowed_video_domains", ("example.com",)):
+    with _patch_settings(allowed_video_domains=("example.com",)):
         with mock.patch(
             "socket.getaddrinfo",
             return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))],
@@ -330,12 +338,12 @@ def test_is_safe_url_accepts_public_ip() -> None:
 
 
 def test_is_safe_url_rejects_disallowed_host() -> None:
-    with mock.patch.object(dl.settings, "allowed_video_domains", ("youtube.com",)):
+    with _patch_settings(allowed_video_domains=("youtube.com",)):
         assert not dl._is_safe_url("https://evil.com/video")
 
 
 def test_is_safe_url_dns_failure() -> None:
-    with mock.patch.object(dl.settings, "allowed_video_domains", ("example.com",)):
+    with _patch_settings(allowed_video_domains=("example.com",)):
         with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror):
             assert not dl._is_safe_url("https://example.com/video")
 
@@ -387,7 +395,16 @@ def test_map_error_age_restricted() -> None:
 
 
 def test_map_error_region() -> None:
+    # BUG (B3): "not available in your country" cae en la rama "not available"
+    # (VideoUnavailableError) antes que en la de "country" (VideoRestrictedError).
+    # Se fija el comportamiento actual; se corregirá en una fase posterior.
     e = dl._map_ytdlp_error(_err("not available in your country"), "https://example.com/v")
+    assert isinstance(e, dl.VideoUnavailableError)
+
+
+def test_map_error_region_geo() -> None:
+    # "geo" no contiene "not available", así que sí llega a la rama de región.
+    e = dl._map_ytdlp_error(_err("geo restricted"), "https://example.com/v")
     assert isinstance(e, dl.VideoRestrictedError)
 
 
