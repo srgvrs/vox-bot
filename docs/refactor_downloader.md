@@ -135,17 +135,33 @@ Estos son los puntos donde un `monkeypatch` sobre `media.downloader.*` **no surt
 
 **Verificación**: los 7 casos producen el mismo resultado y los mismos `logger.info` clave que antes del refactor.
 
-### Fase 2 — Selección de formatos y unificación con `modo_largo.py` (parcial)
+### Fase 2 — Selección de formatos y unificación con `modo_largo.py` (ejecutada)
 
-Ya hecho en el split actual: `formats.py` con helpers y `_build_candidates`, `_pick_host_formats`, `_pick_instagram_short_side`, `_build_format`, `_build_short_side_format`.
+**Nota de estado**: el split en `media/formats.py` descrito en §4 **no existe** en el árbol actual; `media/downloader.py` sigue siendo monolítico. La Fase 2 se ejecutó adaptada a ese estado real (opción B2): dedupe contra `media.downloader` directamente y unificación interna de los pickers.
 
-Pendiente de esta fase:
+#### Cambios aplicados
 
-- Unificar `_pick_host_formats` y `_pick_instagram_short_side` en un helper interno `_pick_video_audio(formats, duration, max_bytes, max_short_side, prefer_avc=True)`.
-- En `media/modo_largo.py`: importar `_estimate_size`, `_is_video`, `_is_audio_only`, `_height`, `_pick_audio` desde `media.formats` y eliminar las copias locales. Mantener `elegir_formato_largo` y `_LARGO_FALLBACK_SELECTOR` en `modo_largo.py`.
-- Añadir `# TODO(refactor)` en `modo_largo.py` mientras no se unifique.
+- **`media/downloader.py`**:
+  - Nuevo helper `_pick_video_audio(formats, duration, max_bytes, max_short_side, *, prefer_avc=True)` que concentra la lógica común de selección de video+audio (filtro por lado corto, audio más ligero con `abr >= 96`, prioridad `avc1`, primer candidato que quepa en `max_bytes`, fallback al de menor lado corto).
+  - `_pick_host_formats` ahora delega en `_pick_video_audio` con `max_short_side=settings.host_video_height`. Conserva el fallback "sin formatos con altura → mejor disponible" y el `logger.warning` de `HOST_MAX_MB` (ahora disparado cuando `chosen_size > max_bytes`).
+  - `_pick_instagram_short_side` ahora es un one-liner que delega en `_pick_video_audio` con `max_short_side=480`.
+  - Se eliminó ~80 % de duplicación entre ambos pickers.
+- **`media/modo_largo.py`**:
+  - Importa `_estimate_size` desde `media.downloader` y se eliminó la copia local.
+  - Se añadió `# TODO(refactor)` explicando por qué `_is_video`, `_is_audio_only`, `_height` y `_pick_audio` siguen locales: son específicos del modo largo (no exigen `avc1`/`mp4` como `_is_mp4_video`/`_is_m4a_audio` de `downloader.py`). Se unificarán cuando exista un módulo compartido de selección de formatos.
+  - `elegir_formato_largo` y `_LARGO_FALLBACK_SELECTOR` se mantienen en `modo_largo.py`.
 
-**Verificación**: los 7 casos de Fase 0 pasan; los logs `Candidatos considerados`, `Candidato elegido/descartado`, `Modo largo: formato elegido` son idénticos.
+#### Verificación
+
+- `pytest tests/test_downloader_pure.py -q` → 64 passed (sin cambios en los tests; los pickers mantienen firma y comportamiento observable).
+- `pytest -q` → 77 passed.
+- `python -c "import media.downloader; import media.modo_largo; import cogs.video"` → OK.
+- Logs clave (`Candidatos considerados`, `Candidato elegido/descartado`, `Modo largo: formato elegido`) sin cambios de formato.
+- 7 casos manuales de Fase 0: pendientes de verificación manual (requiere ejecutar el bot).
+
+#### Pendiente de Fase 2 (bloqueado por el split)
+
+- Unificar `_is_video` / `_is_audio_only` / `_height` / `_pick_audio` de `modo_largo.py` con los helpers de `downloader.py` en un módulo compartido (`media/formats.py`). Requiere primero ejecutar el split descrito en §4.
 
 ### Fase 3 — Traducción de errores unificada
 

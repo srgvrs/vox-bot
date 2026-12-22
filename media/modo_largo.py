@@ -12,6 +12,7 @@ from pathlib import Path
 import yt_dlp
 
 from config import settings
+from media.downloader import _estimate_size
 from services.proc import ProcError, ProcTimeout, run_ytdlp
 
 logger = logging.getLogger(__name__)
@@ -57,18 +58,10 @@ def validar_largo(duracion_s: float | None, mb_estimado: float) -> None:
         )
 
 
-def _estimate_size(fmt: dict, duration: float | None) -> int | None:
-    """Estima el tamaño de un formato en bytes (filesize, approx o tbr*duración)."""
-    size = fmt.get("filesize")
-    if isinstance(size, (int, float)) and size > 0:
-        return int(size)
-    approx = fmt.get("filesize_approx")
-    if isinstance(approx, (int, float)) and approx > 0:
-        return int(approx)
-    tbr = fmt.get("tbr")
-    if isinstance(tbr, (int, float)) and tbr > 0 and duration and duration > 0:
-        return int(tbr * duration * 125)
-    return None
+# TODO(refactor): _is_video, _is_audio_only, _height y _pick_audio son
+# específicos del modo largo (no exigen avc1/mp4 como los helpers de
+# media.downloader). Se mantienen locales hasta unificar la selección de
+# formatos en un módulo compartido (Fase 2 pendiente del plan original).
 
 
 def _is_video(fmt: dict) -> bool:
