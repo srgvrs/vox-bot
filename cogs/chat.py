@@ -29,6 +29,7 @@ from ai.web_search import (
     search_context,
     search_results,
 )
+from ai.web_search.wiki_intent import detect_wiki_intent, format_wiki_response
 from chatbot.discord_utils import (
     _cost_footer,
     _is_admin,
@@ -212,6 +213,16 @@ class Chat(commands.Cog):
             text = text.replace(f"<@!{mention.id}>", "")
         text = text.strip()
         if not text:
+            return
+        # Búsqueda directa en Wikipedia (se revisa antes que "investiga").
+        wiki_tema = detect_wiki_intent(text)
+        if wiki_tema:
+            respuesta_wiki = await format_wiki_response(wiki_tema)
+            await message.reply(
+                respuesta_wiki,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
             return
         # Interceptar peticiones puras de fuentes/links sin llamar al modelo.
         if _es_peticion_fuentes_pura(text):
@@ -465,6 +476,14 @@ class Chat(commands.Cog):
         if not texto:
             await interaction.response.send_message(
                 "Escribe una pregunta.", ephemeral=True
+            )
+            return
+        # Búsqueda directa en Wikipedia (se revisa antes que "investiga").
+        wiki_tema = detect_wiki_intent(texto)
+        if wiki_tema:
+            respuesta_wiki = await format_wiki_response(wiki_tema)
+            await interaction.response.send_message(
+                respuesta_wiki, ephemeral=True
             )
             return
         # Interceptar peticiones puras de fuentes/links sin llamar al modelo.
@@ -965,6 +984,33 @@ class Chat(commands.Cog):
             "El chatbot ya no guarda memoria de conversación: cada mensaje "
             "se responde de forma independiente.",
             ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="wiki",
+        description="Busca un tema en Wikipedia en español",
+    )
+    @app_commands.describe(tema="Tema a buscar en Wikipedia")
+    async def wiki(
+        self, interaction: discord.Interaction, tema: str
+    ) -> None:
+        if not _guild_allowed(interaction.guild):
+            await interaction.response.send_message(
+                "Este bot solo funciona en servidores autorizados.",
+                ephemeral=True,
+            )
+            return
+        tema = tema.strip()
+        if not tema:
+            await interaction.response.send_message(
+                "Escribe un tema para buscar en Wikipedia.", ephemeral=True
+            )
+            return
+        await interaction.response.defer()
+        respuesta = await format_wiki_response(tema)
+        await interaction.followup.send(
+            respuesta,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     @app_commands.command(

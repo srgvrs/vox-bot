@@ -311,6 +311,10 @@ class Settings:
         default_factory=lambda: os.getenv("X_BEARER_TOKEN", ""), repr=False
     )
 
+    # Wikipedia (búsqueda directa, sin IA)
+    wiki_contact: str = os.getenv("WIKI_CONTACT", "").strip()
+    wiki_timeout_s: int = _int("WIKI_TIMEOUT_S", 8)
+
     # Búsqueda web con fetch de páginas (contexto real para el modelo)
     web_fetch_enabled: bool = os.getenv(
         "WEB_FETCH_ENABLED", "true"
