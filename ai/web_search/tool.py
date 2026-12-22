@@ -7,10 +7,10 @@ from typing import Any
 
 from ai.web_search.ddg import (
     _filter_useful,
-    _get_search_chain,
     _is_image_url,
     _normalize_results,
     _search_news_sync,
+    _search_sync,
 )
 from ai.web_search.detect import _is_news_query
 from ai.web_search.serper import (
@@ -40,6 +40,76 @@ _AVISO_DATOS_ANTIGUOS = (
     "AVISO: no se encontraron resultados recientes para el periodo pedido; "
     "los datos siguientes pueden ser antiguos o no estar filtrados por fecha."
 )
+
+# Palabras que indican que la consulta es sobre México.
+_MEXICO_KEYWORDS = (
+    "méxico",
+    "mexico",
+    "cdmx",
+    "monterrey",
+    "guadalajara",
+    "puebla",
+    "tijuana",
+    "mérida",
+    "merida",
+    "querétaro",
+    "queretaro",
+    "mexicano",
+    "mexicana",
+    "mexicanos",
+    "mexicanas",
+)
+
+# Palabras comunes en español para detectar el idioma de la consulta.
+_SPANISH_HINTS = (
+    " el ",
+    " la ",
+    " los ",
+    " las ",
+    " de ",
+    " que ",
+    " qué ",
+    " cómo ",
+    " como ",
+    " cuál ",
+    " cual ",
+    " cuándo ",
+    " cuando ",
+    " dónde ",
+    " donde ",
+    " por ",
+    " para ",
+    " con ",
+    " una ",
+    " uno ",
+    " es ",
+    " son ",
+    " está ",
+    " esta ",
+    " hoy ",
+    " ayer ",
+    " noticias ",
+    " última ",
+    " ultima ",
+    " precio ",
+    " clima ",
+    " resultado ",
+)
+
+
+def _detect_gl_hl(query: str) -> tuple[str, str]:
+    """Devuelve `(gl, hl)` para Serper según la consulta.
+
+    - `gl="mx"` y `hl="es"` si la consulta menciona México o parece estar en
+      español.
+    - En caso contrario, `gl="us"` y `hl="en"`.
+    """
+    lowered = f" {query.lower()} "
+    if any(kw in lowered for kw in _MEXICO_KEYWORDS):
+        return "mx", "es"
+    if any(hint in lowered for hint in _SPANISH_HINTS):
+        return "mx", "es"
+    return "us", "en"
 
 
 async def web_search_tool(
@@ -126,23 +196,34 @@ async def _web_search_tool_results(
     3. Cadena con `tbs=qdr:y`.
     4. Cadena sin filtro de fecha.
     """
-    # 1) Para consultas de novedades/noticias: combinar Serper /news + /search.
-    if _is_news_query(query) and settings.serper_api_key:
+    # 1) Serper: siempre /search; además /news si la consulta es de noticias.
+    if settings.serper_api_key:
         try:
             tbs = f"qdr:{periodo}"
-            gl = "mx" if mexico else "us"
-            hl = "es" if lang == "es" else "en"
-            news_raw, search_raw = await asyncio.gather(
-                _serper_post(
-                    _SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS,
-                    gl=gl, hl=hl,
-                ),
-                _serper_post(
+            gl, hl = _detect_gl_hl(query)
+            if mexico:
+                gl = "mx"
+            if lang == "es":
+                hl = "es"
+            is_news = _is_news_query(query)
+            if is_news:
+                news_raw, search_raw = await asyncio.gather(
+                    _serper_post(
+                        _SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                        gl=gl, hl=hl,
+                    ),
+                    _serper_post(
+                        _SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                        gl=gl, hl=hl,
+                    ),
+                    return_exceptions=True,
+                )
+            else:
+                news_raw = []
+                search_raw = await _serper_post(
                     _SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS,
                     gl=gl, hl=hl,
-                ),
-                return_exceptions=True,
-            )
+                )
             news_items = (
                 _normalize_serper_news(news_raw)
                 if not isinstance(news_raw, Exception)
@@ -195,16 +276,17 @@ async def _web_search_tool_results(
             combined = kept
             if combined:
                 logger.info(
-                    "web_search_tool: %d resultados combinados (Serper news+search) para %r",
+                    "web_search_tool: %d resultados combinados (Serper) para %r",
                     len(combined),
                     query,
                 )
                 return combined, False
         except Exception:
             logger.exception(
-                "web_search_tool: combinación Serper falló para %r", query
+                "web_search_tool: Serper falló para %r", query
             )
 
+    # 2) Respaldo: DDG texto (news si es de noticias, si no text).
     if _is_news_query(query):
         try:
             raw = await asyncio.to_thread(
@@ -218,55 +300,17 @@ async def _web_search_tool_results(
                 "web_search_tool: búsqueda de noticias falló para %r", query
             )
 
-    chain = _get_search_chain()
-    # (tbs, aviso) en orden de preferencia.
-    attempts: list[tuple[str | None, bool]] = [
-        (f"qdr:{periodo}", False),
-        ("qdr:y", True),
-        (None, True),
-    ]
-    for tbs, aviso in attempts:
-        try:
-            results, provider_name = await chain.search(
-                query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS, tbs=tbs
-            )
-            logger.info(
-                "web_search_tool: cadena provider=%s tbs=%s query=%r raw=%d",
-                provider_name,
-                tbs,
-                query,
-                len(results or []),
-            )
-        except Exception as exc:
-            logger.warning(
-                "web_search_tool: cadena falló (tbs=%s) para %r: %s",
-                tbs,
-                query,
-                exc,
-            )
-            continue
-        items = _filter_useful(
-            [
-                {
-                    "title": r.title or "(sin título)",
-                    "body": "",
-                    "href": r.url,
-                    "source": r.source,
-                    "date": "",
-                }
-                for r in results
-                if r.url
-            ]
+    try:
+        raw = await asyncio.to_thread(
+            _search_sync, query, _WEB_SEARCH_TOOL_MAX_RESULTS
         )
+        items = _filter_useful(_normalize_results(raw))
         if items:
-            logger.info(
-                "web_search_tool: %d resultados vía %s (tbs=%s) para %r",
-                len(items),
-                provider_name,
-                tbs,
-                query,
-            )
-            return items, aviso
+            return items, False
+    except Exception:
+        logger.exception(
+            "web_search_tool: búsqueda de texto DDG falló para %r", query
+        )
     return [], False
 
 
