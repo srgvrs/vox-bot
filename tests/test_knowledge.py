@@ -177,7 +177,7 @@ def test_tool_loop_llamada_duplicada_no_reejecuta(
     resultado = asyncio.run(
         tool_loop._run_tool_loop(
             chain,  # type: ignore[arg-type]
-            None,  # type: ignore[arg-type]
+            object(),  # type: ignore[arg-type]
             messages,
             preferred_provider=None,
         )
@@ -213,7 +213,7 @@ def test_tool_loop_429_conserva_resultados(
     resultado = asyncio.run(
         tool_loop._run_tool_loop(
             chain,  # type: ignore[arg-type]
-            None,  # type: ignore[arg-type]
+            object(),  # type: ignore[arg-type]
             messages,
             preferred_provider=None,
         )
