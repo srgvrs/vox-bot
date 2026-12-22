@@ -1,0 +1,292 @@
+"""Herramienta `web_search` para function calling."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from ai.web_search.ddg import (
+    _filter_useful,
+    _get_search_chain,
+    _is_image_url,
+    _normalize_results,
+    _search_news_sync,
+)
+from ai.web_search.detect import _is_news_query
+from ai.web_search.serper import (
+    _COMBINED_MAX_RESULTS,
+    _SERPER_NEWS_URL,
+    _SERPER_SEARCH_URL,
+    _combine_serper_results,
+    _normalize_serper_news,
+    _normalize_serper_search,
+    _serper_post,
+)
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+# Tope del texto devuelto por la herramienta web_search al modelo.
+_WEB_SEARCH_TOOL_MAX_CHARS = 6000
+_WEB_SEARCH_TOOL_MAX_RESULTS = 5
+_WEB_SEARCH_TOOL_SNIPPET_CHARS = 400
+
+# Periodos válidos para `tbs=qdr:<periodo>` (día/semana/mes/año).
+_VALID_PERIODOS = ("d", "w", "m", "y")
+_DEFAULT_PERIODO = "m"
+
+# Aviso que se antepone al resultado cuando se tuvo que relajar el filtro.
+_AVISO_DATOS_ANTIGUOS = (
+    "AVISO: no se encontraron resultados recientes para el periodo pedido; "
+    "los datos siguientes pueden ser antiguos o no estar filtrados por fecha."
+)
+
+
+async def web_search_tool(
+    query: str,
+    periodo: str = _DEFAULT_PERIODO,
+    lang: str = "es",
+    mexico: bool = False,
+) -> str:
+    """Herramienta `web_search` para function calling.
+
+    - Usa la cadena existente (Serper -> DuckDuckGo) y el endpoint de noticias
+      de DDG cuando la consulta parece de actualidad.
+    - `periodo` (d/w/m/y, default "m") se pasa a Serper como `tbs=qdr:<periodo>`.
+    - Filtra resultados que sean imágenes (dominios de imágenes o extensiones
+      .png/.jpg/.jpeg/.gif/.webp).
+    - Si no hay resultados útiles, reintenta con `qdr:y` y luego sin filtro;
+      en esos casos antepone un AVISO de que los datos pueden ser antiguos.
+    - Devuelve un texto compacto: máx. 5 resultados con título, fecha (si
+      existe), snippet y URL. Tope ~6000 caracteres.
+    - NUNCA lanza excepciones. Si todo falla o no hay resultados, devuelve un
+      string que empieza con "ERROR:" describiendo el fallo. El error real se
+      registra en el log con timestamp.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "ERROR: consulta vacía"
+
+    periodo = (periodo or _DEFAULT_PERIODO).strip().lower()
+    if periodo not in _VALID_PERIODOS:
+        periodo = _DEFAULT_PERIODO
+
+    logger.info(
+        "web_search_tool: inicio query=%r periodo=%r serper_key=%s",
+        query,
+        periodo,
+        bool(settings.serper_api_key),
+    )
+    try:
+        items, aviso = await _web_search_tool_results(
+            query, periodo, lang=lang, mexico=mexico
+        )
+    except Exception as exc:  # red de seguridad: nunca propagar
+        logger.exception(
+            "web_search_tool falló para %r: %s", query, exc
+        )
+        return f"ERROR: la búsqueda web falló ({type(exc).__name__})"
+    logger.info(
+        "web_search_tool: fin query=%r items=%d aviso=%s",
+        query,
+        len(items),
+        aviso,
+    )
+
+    if not items:
+        logger.warning(
+            "web_search_tool sin resultados para %r (periodo=%s)",
+            query,
+            periodo,
+        )
+        return "ERROR: Serper y DDG no devolvieron resultados"
+
+    text = _format_web_search_tool(items)
+    if aviso:
+        text = f"{aviso}\n\n{text}"
+    if len(text) > _WEB_SEARCH_TOOL_MAX_CHARS:
+        text = text[:_WEB_SEARCH_TOOL_MAX_CHARS].rstrip() + "\n…(recortado)"
+    return text
+
+
+async def _web_search_tool_results(
+    query: str,
+    periodo: str,
+    lang: str = "es",
+    mexico: bool = False,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Obtiene resultados normalizados para la herramienta.
+
+    Devuelve `(items, aviso)` donde `aviso` es True si se tuvo que relajar el
+    filtro de fecha (los datos pueden ser antiguos).
+
+    Orden de intentos:
+    1. Endpoint news de DDG (si la consulta parece de noticias).
+    2. Cadena Serper -> DuckDuckGo con `tbs=qdr:<periodo>`.
+    3. Cadena con `tbs=qdr:y`.
+    4. Cadena sin filtro de fecha.
+    """
+    # 1) Para consultas de novedades/noticias: combinar Serper /news + /search.
+    if _is_news_query(query) and settings.serper_api_key:
+        try:
+            tbs = f"qdr:{periodo}"
+            gl = "mx" if mexico else "us"
+            hl = "es" if lang == "es" else "en"
+            news_raw, search_raw = await asyncio.gather(
+                _serper_post(
+                    _SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                    gl=gl, hl=hl,
+                ),
+                _serper_post(
+                    _SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                    gl=gl, hl=hl,
+                ),
+                return_exceptions=True,
+            )
+            news_items = (
+                _normalize_serper_news(news_raw)
+                if not isinstance(news_raw, Exception)
+                else []
+            )
+            search_items = (
+                _normalize_serper_search(search_raw)
+                if not isinstance(search_raw, Exception)
+                else []
+            )
+            if isinstance(news_raw, Exception):
+                logger.warning(
+                    "web_search_tool: Serper /news falló para %r: %s",
+                    query,
+                    news_raw,
+                )
+            if isinstance(search_raw, Exception):
+                logger.warning(
+                    "web_search_tool: Serper /search falló para %r: %s",
+                    query,
+                    search_raw,
+                )
+            combined = _combine_serper_results(search_items, news_items)
+            # Registrar descartados y conservados tras el filtro de Serper.
+            seen_urls: set[str] = set()
+            kept: list[dict[str, Any]] = []
+            for it in combined:
+                href = (it.get("href") or "").strip()
+                if not href:
+                    continue
+                if href in seen_urls:
+                    logger.info(
+                        "Descartado: %s motivo=duplicado", href
+                    )
+                    continue
+                if _is_image_url(href):
+                    logger.info(
+                        "Descartado: %s motivo=imagen", href
+                    )
+                    continue
+                seen_urls.add(href)
+                kept.append(it)
+            for it in kept:
+                logger.info(
+                    "Conservado: %s %s %s",
+                    (it.get("date") or "").strip() or "(sin fecha)",
+                    (it.get("title") or "").strip() or "(sin título)",
+                    (it.get("href") or "").strip(),
+                )
+            combined = kept
+            if combined:
+                logger.info(
+                    "web_search_tool: %d resultados combinados (Serper news+search) para %r",
+                    len(combined),
+                    query,
+                )
+                return combined, False
+        except Exception:
+            logger.exception(
+                "web_search_tool: combinación Serper falló para %r", query
+            )
+
+    if _is_news_query(query):
+        try:
+            raw = await asyncio.to_thread(
+                _search_news_sync, query, _WEB_SEARCH_TOOL_MAX_RESULTS
+            )
+            items = _filter_useful(_normalize_results(raw))
+            if items:
+                return items, False
+        except Exception:
+            logger.exception(
+                "web_search_tool: búsqueda de noticias falló para %r", query
+            )
+
+    chain = _get_search_chain()
+    # (tbs, aviso) en orden de preferencia.
+    attempts: list[tuple[str | None, bool]] = [
+        (f"qdr:{periodo}", False),
+        ("qdr:y", True),
+        (None, True),
+    ]
+    for tbs, aviso in attempts:
+        try:
+            results, provider_name = await chain.search(
+                query, limit=_WEB_SEARCH_TOOL_MAX_RESULTS, tbs=tbs
+            )
+            logger.info(
+                "web_search_tool: cadena provider=%s tbs=%s query=%r raw=%d",
+                provider_name,
+                tbs,
+                query,
+                len(results or []),
+            )
+        except Exception as exc:
+            logger.warning(
+                "web_search_tool: cadena falló (tbs=%s) para %r: %s",
+                tbs,
+                query,
+                exc,
+            )
+            continue
+        items = _filter_useful(
+            [
+                {
+                    "title": r.title or "(sin título)",
+                    "body": "",
+                    "href": r.url,
+                    "source": r.source,
+                    "date": "",
+                }
+                for r in results
+                if r.url
+            ]
+        )
+        if items:
+            logger.info(
+                "web_search_tool: %d resultados vía %s (tbs=%s) para %r",
+                len(items),
+                provider_name,
+                tbs,
+                query,
+            )
+            return items, aviso
+    return [], False
+
+
+def _format_web_search_tool(items: list[dict[str, Any]]) -> str:
+    """Formatea los resultados como texto compacto para el modelo."""
+    lines: list[str] = []
+    for i, it in enumerate(items[:_WEB_SEARCH_TOOL_MAX_RESULTS], start=1):
+        title = (it.get("title") or "(sin título)").strip()
+        date = (it.get("date") or "").strip()
+        snippet = (it.get("body") or "").strip()
+        if len(snippet) > _WEB_SEARCH_TOOL_SNIPPET_CHARS:
+            snippet = snippet[:_WEB_SEARCH_TOOL_SNIPPET_CHARS].rstrip() + "…"
+        href = (it.get("href") or "").strip()
+        header = f"[{i}] {title}"
+        if date:
+            header += f" ({date})"
+        block = header
+        if snippet:
+            block += f"\n{snippet}"
+        if href:
+            block += f"\n{href}"
+        lines.append(block)
+    return "\n\n".join(lines)
