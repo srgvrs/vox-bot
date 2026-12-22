@@ -191,14 +191,28 @@ class Settings:
     groq_base_url: str = os.getenv(
         "GROQ_BASE_URL", "https://api.groq.com/openai/v1"
     )
+    # Groq · Qwen (prioridad alta). Clave propia; si falta, cae a GROQ_API_KEY.
+    groq_qwen_api_key: str = field(
+        default_factory=lambda: os.getenv("GROQ_QWEN_API_KEY", ""),
+        repr=False,
+    )
+    groq_qwen_model: str = os.getenv(
+        "GROQ_QWEN_MODEL", "qwen/qwen3-32b"
+    )
+    # Groq · OpenAI (respaldo). Clave propia; si falta, cae a GROQ_API_KEY.
+    groq_openai_api_key: str = field(
+        default_factory=lambda: os.getenv("GROQ_OPENAI_API_KEY", ""),
+        repr=False,
+    )
+    groq_openai_model: str = os.getenv(
+        "GROQ_OPENAI_MODEL", "openai/gpt-oss-20b"
+    )
+    # Compatibilidad: claves/modelo "genéricos" de Groq. Se usan como
+    # respaldo si las específicas (GROQ_QWEN_* / GROQ_OPENAI_*) no están.
     groq_api_key: str = field(
         default_factory=lambda: os.getenv("GROQ_API_KEY", ""), repr=False
     )
     groq_model: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-    # Modelo de Groq usado por el router del chatbot (p. ej. openai/gpt-oss-120b).
-    groq_chat_model: str = os.getenv(
-        "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
-    )
     # Modelo de Groq usado por el router del chatbot (p. ej. openai/gpt-oss-120b).
     groq_chat_model: str = os.getenv(
         "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"

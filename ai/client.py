@@ -57,6 +57,8 @@ _GROQ_REASONING_PREFIXES = ("openai/gpt-oss-",)
 # Nombres legibles para mostrar en el pie de los embeds.
 _PROVIDER_LABELS = {
     "groq": "Groq",
+    "groq_qwen": "Groq · Qwen",
+    "groq_openai": "Groq · OpenAI",
     "openrouter": "OpenRouter",
     "deepseek": "DeepSeek",
 }
@@ -317,7 +319,9 @@ class AIChain:
             return result
 
         # Si Groq falló y DeepSeek está desactivado, mensaje específico.
-        if not deepseek_on and any(e.provider == "groq" for e in self.entries):
+        if not deepseek_on and any(
+            e.provider.startswith("groq") for e in self.entries
+        ):
             raise AIError(DEEPSEEK_OFF_ERROR)
         raise AIError(AI_UNAVAILABLE_MESSAGE)
 
@@ -412,7 +416,7 @@ class _TransientError(Exception):
 
 def _is_groq_reasoning_model(entry: AIEntry) -> bool:
     """True si es un modelo de razonamiento de Groq (openai/gpt-oss-*)."""
-    if entry.provider != "groq":
+    if not entry.provider.startswith("groq"):
         return False
     model = (entry.model or "").lower()
     return any(model.startswith(p) for p in _GROQ_REASONING_PREFIXES)
@@ -544,6 +548,11 @@ def _build_entries() -> list[AIEntry]:
     Registra en el log, por cada proveedor, el base_url, la variable de
     entorno usada y la key enmascarada (nunca la key completa). Si falta la
     key, emite un WARNING claro y omite el proveedor.
+
+    Groq se registra como dos entradas independientes (``groq_qwen`` y
+    ``groq_openai``) con claves propias. Si ``AI_PROVIDERS`` incluye
+    ``groq`` (nombre genérico), se expande a ambas en el orden
+    Qwen → OpenAI para que Qwen tenga prioridad.
     """
     entries: list[AIEntry] = []
     for raw in settings.ai_providers:
@@ -551,11 +560,18 @@ def _build_entries() -> list[AIEntry]:
         if not provider:
             continue
         if provider == "groq":
-            env_var = "GROQ_API_KEY"
-            api_key = settings.groq_api_key
-            base_url = settings.groq_base_url
-            model = settings.groq_model
-        elif provider == "openrouter":
+            # Expandir a las dos entradas de Groq, Qwen primero.
+            for sub in ("groq_qwen", "groq_openai"):
+                entry = _build_groq_entry(sub)
+                if entry is not None:
+                    entries.append(entry)
+            continue
+        if provider in ("groq_qwen", "groq_openai"):
+            entry = _build_groq_entry(provider)
+            if entry is not None:
+                entries.append(entry)
+            continue
+        if provider == "openrouter":
             env_var = "OPENROUTER_API_KEY"
             api_key = settings.openrouter_api_key
             base_url = settings.openrouter_base_url
@@ -595,3 +611,46 @@ def _build_entries() -> list[AIEntry]:
             )
         )
     return entries
+
+
+def _build_groq_entry(provider: str) -> AIEntry | None:
+    """Construye una entrada de Groq (``groq_qwen`` o ``groq_openai``).
+
+    Usa la clave específica del proveedor; si está vacía, cae a
+    ``GROQ_API_KEY`` para no romper configuraciones antiguas.
+    """
+    if provider == "groq_qwen":
+        env_var = "GROQ_QWEN_API_KEY"
+        api_key = settings.groq_qwen_api_key or settings.groq_api_key
+        model = settings.groq_qwen_model
+    elif provider == "groq_openai":
+        env_var = "GROQ_OPENAI_API_KEY"
+        api_key = settings.groq_openai_api_key or settings.groq_api_key
+        model = settings.groq_openai_model
+    else:
+        logger.warning("IA: proveedor Groq desconocido: %r", provider)
+        return None
+
+    if not api_key or not api_key.strip():
+        logger.warning(
+            "IA: %s omitido: falta %s (vacía o no definida). "
+            "No se intentarán llamadas a este proveedor.",
+            provider,
+            env_var,
+        )
+        return None
+
+    logger.info(
+        "IA: proveedor %s configurado · base_url=%s · env=%s · key=%s · model=%s",
+        provider,
+        settings.groq_base_url,
+        env_var,
+        _mask_key(api_key),
+        model,
+    )
+    return AIEntry(
+        provider=provider,
+        base_url=settings.groq_base_url,
+        api_key=api_key,
+        model=model,
+    )
