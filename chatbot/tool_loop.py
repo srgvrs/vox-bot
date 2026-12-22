@@ -23,6 +23,22 @@ logger = logging.getLogger(__name__)
 # Tope de llamadas a web_search por mensaje del usuario.
 _MAX_WEB_SEARCH_CALLS = 2
 
+# Reglas que se anteponen al resultado de web_search para que el modelo
+# responda solo con datos presentes en los resultados y verifique que cada
+# fuente habla de lo mismo que se preguntó.
+_WEB_SEARCH_RULES = (
+    "Reglas para usar estos resultados de búsqueda web:\n"
+    "- Responde SOLO con datos presentes en los resultados siguientes.\n"
+    "- Comprueba que cada fuente habla de lo mismo que se preguntó; "
+    "cuidado con nombres ambiguos (un producto, una persona o un lugar "
+    "pueden compartir nombre con una palabra común).\n"
+    "- No inventes nombres, cifras ni fechas que no aparezcan en los "
+    "resultados.\n"
+    "- Si la información no basta para responder, dilo claramente en una "
+    "frase.\n"
+    "- Incluye la URL de la fuente que uses, en formato [título](url).\n"
+)
+
 # Máximo de rondas de tool calls antes de forzar una respuesta final.
 _MAX_TOOL_ROUNDS = 3
 
@@ -160,6 +176,9 @@ async def _run_tool_loop(
                     "web_search devolvió al modelo (recortado): %s",
                     (output or "")[:1500],
                 )
+                # Anteponer las reglas al resultado para que el modelo
+                # responda solo con datos presentes y verifique la fuente.
+                output = f"{_WEB_SEARCH_RULES}\n{output}"
             messages.append(
                 {
                     "role": "tool",
