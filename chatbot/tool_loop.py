@@ -55,6 +55,10 @@ _AVISO_SIN_RESPUESTA = (
     "texto final. Intenta de nuevo en unos minutos."
 )
 
+# Causas de AIError que indican límite de cuota/saldo: no tiene sentido
+# reintentar la respuesta final ni el resumen contra el mismo proveedor.
+_QUOTA_KINDS = ("quota_both", "quota_groq_deepseek_off")
+
 
 async def _ask(
     chain: AIChain,
@@ -131,11 +135,19 @@ async def _run_tool_loop(
                 chain, session, messages, preferred_provider, tools=tools
             )
         except AIError as exc:
-            # Todos los proveedores fallaron (p. ej. 429 en todos). Si ya
-            # tenemos resultados de herramientas en `messages`, intentamos
-            # una última llamada sin herramientas para forzar una respuesta
-            # con lo que ya hay. Si también falla, devolvemos un aviso claro
-            # sin inventar nada sobre el tema.
+            # Todos los proveedores fallaron. Si la causa es límite de
+            # cuota/saldo, no reintentamos contra el mismo proveedor: se
+            # propaga el error para que el cog muestre el mensaje adecuado.
+            if exc.kind in _QUOTA_KINDS:
+                logger.warning(
+                    "Tool loop: _ask falló por cuota (%s); se propaga el "
+                    "error sin reintentar.",
+                    exc.kind,
+                )
+                raise
+            # Otro fallo (red, 5xx, timeout). Si ya tenemos resultados de
+            # herramientas en `messages`, intentamos una última llamada sin
+            # herramientas para forzar una respuesta con lo que ya hay.
             logger.warning(
                 "Tool loop: _ask falló (%s); se intenta respuesta final "
                 "sin herramientas con los resultados ya obtenidos.",
@@ -296,9 +308,19 @@ async def _run_tool_loop(
             )
 
     # Rondas agotadas: última llamada sin herramientas para forzar texto.
-    final = await _final_sin_herramientas(
-        chain, session, messages, preferred_provider
-    )
+    try:
+        final = await _final_sin_herramientas(
+            chain, session, messages, preferred_provider
+        )
+    except AIError as exc:
+        if exc.kind in _QUOTA_KINDS:
+            logger.warning(
+                "Tool loop: respuesta final falló por cuota (%s); se "
+                "propaga el error.",
+                exc.kind,
+            )
+            raise
+        raise
     if search_provider_used:
         final.text = (
             (getattr(final, "text", "") or "")
@@ -335,6 +357,15 @@ async def _final_sin_herramientas(
         )
         return final
     except AIError as exc:
+        if exc.kind in _QUOTA_KINDS:
+            # Límite de cuota/saldo: no reintentar el resumen contra el
+            # mismo proveedor; se propaga el error al cog.
+            logger.warning(
+                "Tool loop: respuesta final falló por cuota (%s); no se "
+                "reintenta el resumen.",
+                exc.kind,
+            )
+            raise
         logger.warning(
             "Tool loop: respuesta final sin herramientas falló (%s); "
             "se intenta con mensaje de resumen.",
@@ -367,6 +398,13 @@ async def _final_sin_herramientas(
             )
             return final
         except AIError as exc:
+            if exc.kind in _QUOTA_KINDS:
+                logger.warning(
+                    "Tool loop: reintento de resumen falló por cuota (%s); "
+                    "se propaga el error.",
+                    exc.kind,
+                )
+                raise
             logger.warning(
                 "Tool loop: reintento de resumen también falló (%s).", exc
             )

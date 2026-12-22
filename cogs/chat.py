@@ -16,7 +16,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from ai.charts import extract_chart_spec, needs_chart, render_chart
-from ai.client import AIChain, AIError, daily_usage
+from ai.client import (
+    AI_CONNECT_ERROR_MESSAGE,
+    AI_QUOTA_BOTH_MESSAGE,
+    AI_QUOTA_GROQ_DEEPSEEK_OFF_MESSAGE,
+    AIChain,
+    AIError,
+    daily_usage,
+)
 from ai.knowledge import (
     biblioteca_activa,
     cita_valida,
@@ -84,6 +91,15 @@ _EMPTY_ANSWER_MESSAGE = "No tengo una respuesta para eso."
 _CHAT_FAILED_MESSAGE = (
     "El chatbot no está disponible en este momento. Intenta más tarde."
 )
+
+
+def _ai_error_message(exc: AIError) -> str:
+    """Mensaje al usuario según la causa real del fallo de IA."""
+    if exc.kind == "quota_both":
+        return AI_QUOTA_BOTH_MESSAGE
+    if exc.kind == "quota_groq_deepseek_off":
+        return AI_QUOTA_GROQ_DEEPSEEK_OFF_MESSAGE
+    return AI_CONNECT_ERROR_MESSAGE
 
 # --- Estado en memoria -----------------------------------------------------
 
@@ -365,13 +381,14 @@ class Chat(commands.Cog):
                             return
         except AIError as exc:
             logger.warning(
-                "Chat no disponible (mención) usuario=%s canal=%s: %s",
+                "Chat no disponible (mención) usuario=%s canal=%s kind=%s: %s",
                 message.author.id,
                 message.channel.id,
+                exc.kind,
                 exc,
             )
             await message.reply(
-                _CHAT_FAILED_MESSAGE,
+                _ai_error_message(exc),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
@@ -639,13 +656,15 @@ class Chat(commands.Cog):
                         return
         except AIError as exc:
             logger.warning(
-                "Chat no disponible (/preguntar) usuario=%s canal=%s: %s",
+                "Chat no disponible (/preguntar) usuario=%s canal=%s "
+                "kind=%s: %s",
                 interaction.user.id,
                 interaction.channel_id,
+                exc.kind,
                 exc,
             )
             await interaction.followup.send(
-                _CHAT_FAILED_MESSAGE, ephemeral=True
+                _ai_error_message(exc), ephemeral=True
             )
             return
         except Exception as exc:

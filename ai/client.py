@@ -28,6 +28,18 @@ DEEPSEEK_OFF_ERROR = (
     "Groq no respondió y DeepSeek está desactivado (usa /deepseek on)"
 )
 
+# Mensajes específicos según la causa real del fallo (los usa cogs.chat).
+AI_QUOTA_BOTH_MESSAGE = (
+    "Me quedé sin tokens en las dos APIs. Intenta más tarde."
+)
+AI_QUOTA_GROQ_DEEPSEEK_OFF_MESSAGE = (
+    "Groq llegó a su límite y DeepSeek está desactivado. "
+    "Usa /deepseek on o intenta más tarde."
+)
+AI_CONNECT_ERROR_MESSAGE = (
+    "No pude conectar con la IA. Intenta de nuevo en un momento."
+)
+
 
 def deepseek_activo() -> bool:
     """True si DeepSeek está permitido (clave 'deepseek' en estado.json).
@@ -112,7 +124,39 @@ def daily_usage() -> dict[str, dict[str, float]]:
 
 
 class AIError(Exception):
-    """Error genérico del cliente de IA."""
+    """Error del cliente de IA con causa estructurada.
+
+    `kind` distingue los casos que el usuario debe ver con mensajes
+    distintos:
+      - "quota_both": Groq y DeepSeek fallaron por límite/saldo.
+      - "quota_groq_deepseek_off": Groq por límite y DeepSeek desactivado.
+      - "other": cualquier otro fallo (red, 5xx, timeout, etc.).
+
+    `failures` guarda, por proveedor, el último fallo observado
+    (status HTTP y detalle) para el log. Nunca contiene API keys.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: str = "other",
+        failures: dict[str, "ProviderFailure"] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.failures: dict[str, ProviderFailure] = failures or {}
+
+
+@dataclass
+class ProviderFailure:
+    """Último fallo observado de un proveedor (para log y diagnóstico)."""
+
+    provider: str
+    status: int | None = None
+    detail: str = ""
+    # True si el fallo fue por límite de cuota/saldo (429 o 402).
+    quota: bool = False
 
 
 @dataclass
@@ -262,6 +306,7 @@ class AIChain:
 
         ordered = self._order_entries(preferred_provider)
         deepseek_on = deepseek_activo()
+        failures: dict[str, ProviderFailure] = {}
         for entry in ordered:
             if entry.provider == "deepseek" and not deepseek_on:
                 continue
@@ -289,17 +334,44 @@ class AIChain:
                     effective_entry, messages, session, tools
                 )
             except _PermanentError as exc:
+                failures[entry.provider] = ProviderFailure(
+                    provider=entry.provider,
+                    status=exc.status,
+                    detail=str(exc),
+                    quota=False,
+                )
                 self._disable(entry, str(exc))
                 continue
             except _RateLimited as exc:
                 wait = exc.retry_after or _DEFAULT_RETRY_AFTER_S
                 entry.skip_until = time.monotonic() + wait
+                failures[entry.provider] = ProviderFailure(
+                    provider=entry.provider,
+                    status=exc.status,
+                    detail=str(exc),
+                    quota=True,
+                )
                 logger.warning(
-                    "IA: %s limitado (429); pausa %ss", entry.label, wait
+                    "IA: %s limitado (HTTP %s); pausa %ss · detalle=%s",
+                    entry.label,
+                    exc.status,
+                    wait,
+                    exc.detail,
                 )
                 continue
             except _TransientError as exc:
-                logger.warning("IA: %s fallo transitorio: %s", entry.label, exc)
+                failures[entry.provider] = ProviderFailure(
+                    provider=entry.provider,
+                    status=exc.status,
+                    detail=str(exc),
+                    quota=False,
+                )
+                logger.warning(
+                    "IA: %s fallo transitorio (HTTP %s): %s",
+                    entry.label,
+                    exc.status,
+                    exc,
+                )
                 self._record_failure(entry)
                 continue
             self._record_success(entry)
@@ -318,12 +390,29 @@ class AIChain:
             )
             return result
 
+        # Clasificar la causa real del fallo para que el llamador muestre
+        # el mensaje adecuado al usuario.
+        kind = _classify_failure(failures, deepseek_on)
+        if kind == "quota_both":
+            raise AIError(
+                AI_QUOTA_BOTH_MESSAGE, kind=kind, failures=failures
+            )
+        if kind == "quota_groq_deepseek_off":
+            raise AIError(
+                AI_QUOTA_GROQ_DEEPSEEK_OFF_MESSAGE,
+                kind=kind,
+                failures=failures,
+            )
         # Si Groq falló y DeepSeek está desactivado, mensaje específico.
         if not deepseek_on and any(
             e.provider.startswith("groq") for e in self.entries
         ):
-            raise AIError(DEEPSEEK_OFF_ERROR)
-        raise AIError(AI_UNAVAILABLE_MESSAGE)
+            raise AIError(
+                DEEPSEEK_OFF_ERROR, kind="other", failures=failures
+            )
+        raise AIError(
+            AI_CONNECT_ERROR_MESSAGE, kind="other", failures=failures
+        )
 
     async def _ask_entry(
         self,
@@ -401,17 +490,53 @@ class AIChain:
 class _PermanentError(Exception):
     """401/403: no reintentar, desactivar."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 class _RateLimited(Exception):
-    """429: pausar según Retry-After."""
+    """429/402: pausar según Retry-After (o saldo insuficiente)."""
 
-    def __init__(self, retry_after: int | None) -> None:
+    def __init__(
+        self,
+        retry_after: int | None,
+        status: int = 429,
+        detail: str = "",
+    ) -> None:
         super().__init__("rate limited")
         self.retry_after = retry_after
+        self.status = status
+        self.detail = detail
 
 
 class _TransientError(Exception):
     """Timeout, 5xx o error de red."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _classify_failure(
+    failures: dict[str, ProviderFailure], deepseek_on: bool
+) -> str:
+    """Clasifica el fallo agregado de todos los proveedores.
+
+    - "quota_both": Groq y DeepSeek fallaron por límite/saldo.
+    - "quota_groq_deepseek_off": Groq por límite y DeepSeek desactivado.
+    - "other": cualquier otro caso.
+    """
+    groq_failures = [
+        f for p, f in failures.items() if p.startswith("groq")
+    ]
+    deepseek_failure = failures.get("deepseek")
+    groq_quota = bool(groq_failures) and all(f.quota for f in groq_failures)
+    if groq_quota and not deepseek_on:
+        return "quota_groq_deepseek_off"
+    if groq_quota and deepseek_failure is not None and deepseek_failure.quota:
+        return "quota_both"
+    return "other"
 
 
 def _is_groq_reasoning_model(entry: AIEntry) -> bool:
@@ -459,15 +584,31 @@ async def _post_chat(
             url, json=payload, headers=headers, timeout=timeout
         ) as resp:
             if resp.status in (401, 403):
-                raise _PermanentError(f"HTTP {resp.status}")
-            if resp.status == 429:
-                retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
-                raise _RateLimited(retry_after)
+                body = await resp.text()
+                raise _PermanentError(
+                    f"HTTP {resp.status}: {body[:200]}", status=resp.status
+                )
+            if resp.status in (429, 402):
+                # 429 = límite de cuota; 402 = saldo insuficiente (DeepSeek).
+                body = await resp.text()
+                retry_after = _parse_retry_after(
+                    resp.headers.get("Retry-After")
+                )
+                raise _RateLimited(
+                    retry_after,
+                    status=resp.status,
+                    detail=body[:200],
+                )
             if resp.status >= 500:
-                raise _TransientError(f"HTTP {resp.status}")
+                body = await resp.text()
+                raise _TransientError(
+                    f"HTTP {resp.status}: {body[:200]}", status=resp.status
+                )
             if resp.status >= 400:
                 body = await resp.text()
-                raise _TransientError(f"HTTP {resp.status}: {body[:200]}")
+                raise _TransientError(
+                    f"HTTP {resp.status}: {body[:200]}", status=resp.status
+                )
             data = await resp.json()
     except asyncio.TimeoutError as exc:
         raise _TransientError("timeout") from exc
