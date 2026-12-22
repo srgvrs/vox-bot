@@ -65,6 +65,7 @@ class Settings:
     parallel_api_key: str = field(
         default_factory=lambda: os.getenv("PARALLEL_API_KEY", ""), repr=False
     )
+    parallel_max_queries: int = _int("PARALLEL_MAX_QUERIES", 3)
 
     # Video
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
