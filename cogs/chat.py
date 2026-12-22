@@ -1477,7 +1477,7 @@ class Chat(commands.Cog):
             chunks[-1] = chunks[-1] + footer
         model = getattr(result, "model", None)
         if model:
-            chunks[-1] = chunks[-1] + f"\n-# modelo={model}"
+            chunks[-1] = chunks[-1] + f"\n-# {model}"
         try:
             for i, chunk in enumerate(chunks):
                 file = None
