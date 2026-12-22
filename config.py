@@ -199,6 +199,8 @@ class Settings:
     groq_qwen_model: str = os.getenv(
         "GROQ_QWEN_MODEL", "qwen/qwen3-32b"
     )
+    # Marca si GROQ_QWEN_MODEL venía del entorno o del default.
+    groq_qwen_model_from_env: bool = bool(os.getenv("GROQ_QWEN_MODEL"))
     # Groq · OpenAI (respaldo). Clave propia; si falta, cae a GROQ_API_KEY.
     groq_openai_api_key: str = field(
         default_factory=lambda: os.getenv("GROQ_OPENAI_API_KEY", ""),
@@ -207,6 +209,7 @@ class Settings:
     groq_openai_model: str = os.getenv(
         "GROQ_OPENAI_MODEL", "openai/gpt-oss-20b"
     )
+    groq_openai_model_from_env: bool = bool(os.getenv("GROQ_OPENAI_MODEL"))
     # Compatibilidad: claves/modelo "genéricos" de Groq. Se usan como
     # respaldo si las específicas (GROQ_QWEN_* / GROQ_OPENAI_*) no están.
     groq_api_key: str = field(
@@ -217,6 +220,7 @@ class Settings:
     groq_chat_model: str = os.getenv(
         "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
     )
+    groq_chat_model_from_env: bool = bool(os.getenv("GROQ_CHAT_MODEL"))
 
     openrouter_base_url: str = os.getenv(
         "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
@@ -319,6 +323,23 @@ logger.info(
     settings.recompress_max_source_mb,
     settings.recompress_timeout_s,
 )
+logger.info(
+    "IA config: AI_PROVIDERS=%s · GROQ_QWEN_MODEL=%s (env=%s) · "
+    "GROQ_OPENAI_MODEL=%s (env=%s) · GROQ_CHAT_MODEL=%s (env=%s)",
+    settings.ai_providers,
+    settings.groq_qwen_model,
+    settings.groq_qwen_model_from_env,
+    settings.groq_openai_model,
+    settings.groq_openai_model_from_env,
+    settings.groq_chat_model,
+    settings.groq_chat_model_from_env,
+)
+if not settings.groq_qwen_model_from_env:
+    logger.warning(
+        "GROQ_QWEN_MODEL no está definido en .env; se usa el default %r. "
+        "Si esperabas otro modelo, revisa el nombre de la variable.",
+        settings.groq_qwen_model,
+    )
 logger.info(
     "DISCORD_UPLOAD_LIMIT_MB en entorno=%r (efectivo=%d MB)",
     os.getenv("DISCORD_UPLOAD_LIMIT_MB"),
