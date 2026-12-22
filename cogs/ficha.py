@@ -11,8 +11,8 @@ import requests
 from discord import app_commands
 from discord.ext import commands
 
-import calculos
-import datos
+import showdown.calculos as calculos
+import showdown.datos as datos
 import equipos
 import graficas
 import meta
