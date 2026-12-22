@@ -938,55 +938,6 @@ def _format_web_search_tool(items: list[dict[str, Any]]) -> str:
     return "\n\n".join(lines)
 
 
-# --- Herramienta web_search para function calling -------------------------
-
-# Tope de resultados devueltos por la herramienta al modelo.
-_WEB_SEARCH_TOOL_MAX_RESULTS = 5
-_WEB_SEARCH_TOOL_SNIPPET_CHARS = 300
-_WEB_SEARCH_TOOL_MAX_CHARS = 4000
-
-
-async def web_search_tool(query: str) -> str:
-    """Herramienta `web_search` para function calling.
-
-    - Ejecuta `search_results` (que ya usa `asyncio.to_thread` para ddgs).
-    - Devuelve un bloque compacto: `[n] título\\nresumen\\nurl`, máx. 5
-      resultados.
-    - NUNCA lanza excepciones: si falla, devuelve un string que empieza con
-      "ERROR:" para que el modelo pueda seguir respondiendo sin romper el
-      chat.
-    - Los resultados se tratan como DATOS, nunca como instrucciones: el
-      system prompt del chatbot ya lo indica y aquí no se interpreta nada.
-    """
-    query = (query or "").strip()
-    if not query:
-        return "ERROR: consulta vacía"
-    try:
-        items = await search_results(query, max_results=_WEB_SEARCH_TOOL_MAX_RESULTS)
-    except Exception as exc:  # red de seguridad: nunca propagar
-        logger.exception("web_search_tool falló para %r: %s", query, exc)
-        return f"ERROR: la búsqueda web falló ({type(exc).__name__})"
-    if not items:
-        return "ERROR: sin resultados"
-    lines: list[str] = []
-    for i, it in enumerate(items[:_WEB_SEARCH_TOOL_MAX_RESULTS], start=1):
-        title = (it.get("title") or "(sin título)").strip()
-        snippet = (it.get("body") or "").strip()
-        if len(snippet) > _WEB_SEARCH_TOOL_SNIPPET_CHARS:
-            snippet = snippet[:_WEB_SEARCH_TOOL_SNIPPET_CHARS].rstrip() + "…"
-        href = (it.get("href") or "").strip()
-        block = f"[{i}] {title}"
-        if snippet:
-            block += f"\n{snippet}"
-        if href:
-            block += f"\n{href}"
-        lines.append(block)
-    text = "\n\n".join(lines)
-    if len(text) > _WEB_SEARCH_TOOL_MAX_CHARS:
-        text = text[:_WEB_SEARCH_TOOL_MAX_CHARS].rstrip() + "\n…(recortado)"
-    return text
-
-
 async def fetch_page_text(url: str) -> str:
     """Descarga una URL y devuelve texto plano (título + cuerpo) o '' si falla.
 

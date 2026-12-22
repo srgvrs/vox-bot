@@ -253,6 +253,38 @@ async def _buscar_libros_con_ids(
     return await asyncio.to_thread(buscar_libros, consulta, k)
 
 
+def _filter_kwargs(
+    func: Callable[..., Any], args: dict[str, Any], name: str
+) -> dict[str, Any]:
+    """Descarta kwargs que la función no acepta y los registra con warning.
+
+    Protege el bucle de tool calls frente a desajustes entre el schema
+    declarado al modelo y la firma real del handler.
+    """
+    import inspect
+
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return args
+    params = sig.parameters
+    # Si la función acepta **kwargs, pasar todo tal cual.
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return args
+    valid = set(params.keys())
+    filtered: dict[str, Any] = {}
+    for key, value in args.items():
+        if key in valid:
+            filtered[key] = value
+        else:
+            logger.warning(
+                "Herramienta %s: argumento desconocido %r ignorado",
+                name,
+                key,
+            )
+    return filtered
+
+
 # Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
 HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "web_search": web_search_tool,
@@ -1308,8 +1340,11 @@ class Chat(commands.Cog):
                 else:
                     try:
                         if name == "buscar_libros":
+                            safe_args = _filter_kwargs(
+                                _buscar_libros_con_ids, args, name
+                            )
                             output, ids_principales = await _buscar_libros_con_ids(
-                                **args
+                                **safe_args
                             )
                             if fragment_ids is not None:
                                 for fid in ids_principales:
@@ -1318,7 +1353,8 @@ class Chat(commands.Cog):
                         else:
                             if name == "web_search":
                                 web_search_calls += 1
-                            output = await handler(**args)
+                            safe_args = _filter_kwargs(handler, args, name)
+                            output = await handler(**safe_args)
                     except Exception as exc:
                         logger.exception(
                             "Handler %s falló: %s", name, exc
