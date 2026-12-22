@@ -2,12 +2,26 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import pytest
 
 from ai import web_search
 from ai.web_search import fetch as fetch_mod
+
+
+def _patch_settings(
+    monkeypatch: pytest.MonkeyPatch, module: Any, **overrides: Any
+) -> None:
+    """Sustituye `module.settings` por una copia con los campos indicados.
+
+    `Settings` es un dataclass congelado, así que no se pueden asignar
+    atributos directamente; se reemplaza el objeto completo en el módulo.
+    """
+    monkeypatch.setattr(
+        module, "settings", dataclasses.replace(module.settings, **overrides)
+    )
 
 
 def test_web_search_tool_acepta_periodo(
@@ -175,11 +189,11 @@ def test_web_search_respaldo_a_serper_si_tavily_falla(
 
     monkeypatch.setattr(tool_mod, "tavily_search", fake_tavily)
     monkeypatch.setattr(tool_mod, "_serper_post", fake_serper_post)
-    monkeypatch.setattr(
-        tool_mod.settings, "tavily_api_key", "fake-key", raising=False
-    )
-    monkeypatch.setattr(
-        tool_mod.settings, "serper_api_key", "fake-key", raising=False
+    _patch_settings(
+        monkeypatch,
+        tool_mod,
+        tavily_api_key="fake-key",
+        serper_api_key="fake-key",
     )
 
     items, aviso = asyncio.run(
@@ -214,11 +228,11 @@ def test_web_search_respaldo_a_serper_si_tavily_vacio(
 
     monkeypatch.setattr(tool_mod, "tavily_search", fake_tavily)
     monkeypatch.setattr(tool_mod, "_serper_post", fake_serper_post)
-    monkeypatch.setattr(
-        tool_mod.settings, "tavily_api_key", "fake-key", raising=False
-    )
-    monkeypatch.setattr(
-        tool_mod.settings, "serper_api_key", "fake-key", raising=False
+    _patch_settings(
+        monkeypatch,
+        tool_mod,
+        tavily_api_key="fake-key",
+        serper_api_key="fake-key",
     )
 
     items, _ = asyncio.run(
