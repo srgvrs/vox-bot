@@ -5,6 +5,10 @@ import asyncio
 import logging
 from typing import Any
 
+from urllib.parse import parse_qs, urlparse
+
+import aiohttp
+
 from ai.web_search.ddg import (
     _filter_useful,
     _is_image_url,
@@ -13,6 +17,7 @@ from ai.web_search.ddg import (
     _search_sync,
 )
 from ai.web_search.detect import _is_news_query
+from ai.web_search.fetch import fetch_page_text
 from ai.web_search.serper import (
     _COMBINED_MAX_RESULTS,
     _SERPER_NEWS_URL,
@@ -33,7 +38,23 @@ _WEB_SEARCH_TOOL_SNIPPET_CHARS = 400
 
 # Periodos válidos para `tbs=qdr:<periodo>` (día/semana/mes/año).
 _VALID_PERIODOS = ("d", "w", "m", "y")
-_DEFAULT_PERIODO = "m"
+
+# Tipos válidos para el parámetro `tipo`.
+_VALID_TIPOS = ("noticias", "general")
+_DEFAULT_TIPO = "general"
+
+# Máximo de resultados a los que se les hace fetch de la página.
+_FETCH_TOP_N = 2
+_FETCH_MAX_CHARS = 1200
+
+# Dominios de redes sociales: se omiten en el fetch y se ordenan al final.
+_SOCIAL_DOMAINS = (
+    "facebook.com",
+    "fb.com",
+    "instagram.com",
+    "youtube.com",
+    "youtu.be",
+)
 
 # Aviso que se antepone al resultado cuando se tuvo que relajar el filtro.
 _AVISO_DATOS_ANTIGUOS = (
@@ -97,6 +118,56 @@ _SPANISH_HINTS = (
 )
 
 
+def _is_social_url(url: str) -> bool:
+    """True si la URL pertenece a una red social (Facebook, Instagram, YouTube)."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    return any(host == d or host.endswith("." + d) for d in _SOCIAL_DOMAINS)
+
+
+def _is_google_goto(url: str) -> bool:
+    """True si la URL es un redirector google.com/goto (o similar)."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not (host == "google.com" or host.endswith(".google.com")):
+        return False
+    return (parsed.path or "").startswith("/goto")
+
+
+async def _resolve_google_goto(url: str) -> str | None:
+    """Intenta resolver un enlace google.com/goto a su URL real.
+
+    Devuelve la URL destino si se puede resolver; None si falla.
+    """
+    try:
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        for key in ("url", "q", "u"):
+            values = qs.get(key)
+            if values and values[0].startswith(("http://", "https://")):
+                return values[0]
+    except ValueError:
+        pass
+    # Fallback: seguir la redirección con una petición HEAD/GET corta.
+    try:
+        timeout = aiohttp.ClientTimeout(total=5)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, allow_redirects=True) as resp:
+                final = str(resp.url)
+                if final and not _is_google_goto(final):
+                    return final
+    except Exception:
+        return None
+    return None
+
+
 def _detect_gl_hl(query: str) -> tuple[str, str]:
     """Devuelve `(gl, hl)` para Serper según la consulta.
 
@@ -114,21 +185,26 @@ def _detect_gl_hl(query: str) -> tuple[str, str]:
 
 async def web_search_tool(
     query: str,
-    periodo: str = _DEFAULT_PERIODO,
+    periodo: str | None = None,
+    tipo: str = _DEFAULT_TIPO,
     lang: str = "es",
     mexico: bool = False,
 ) -> str:
     """Herramienta `web_search` para function calling.
 
-    - Usa la cadena existente (Serper -> DuckDuckGo) y el endpoint de noticias
-      de DDG cuando la consulta parece de actualidad.
-    - `periodo` (d/w/m/y, default "m") se pasa a Serper como `tbs=qdr:<periodo>`.
+    - `periodo` (d/w/m/y) es opcional: solo se usa si el usuario pide
+      información reciente. Si es None, no se aplica filtro de fecha.
+    - `tipo` ("noticias" o "general") lo decide el modelo. Solo "noticias"
+      consulta el endpoint /news de Serper.
     - Filtra resultados que sean imágenes (dominios de imágenes o extensiones
       .png/.jpg/.jpeg/.gif/.webp).
-    - Si no hay resultados útiles, reintenta con `qdr:y` y luego sin filtro;
-      en esos casos antepone un AVISO de que los datos pueden ser antiguos.
+    - Hace fetch del texto de las 2 mejores páginas (máx. 1200 caracteres
+      cada una), omitiendo Facebook, Instagram y YouTube. Si falla, usa el
+      snippet.
+    - Ordena las redes sociales al final, salvo que no haya otra fuente.
+    - Resuelve o descarta enlaces google.com/goto.
     - Devuelve un texto compacto: máx. 5 resultados con título, fecha (si
-      existe), snippet y URL. Tope ~6000 caracteres.
+      existe), snippet/extracto y URL. Tope ~6000 caracteres.
     - NUNCA lanza excepciones. Si todo falla o no hay resultados, devuelve un
       string que empieza con "ERROR:" describiendo el fallo. El error real se
       registra en el log con timestamp.
@@ -137,14 +213,20 @@ async def web_search_tool(
     if not query:
         return "ERROR: consulta vacía"
 
-    periodo = (periodo or _DEFAULT_PERIODO).strip().lower()
-    if periodo not in _VALID_PERIODOS:
-        periodo = _DEFAULT_PERIODO
+    if periodo is not None:
+        periodo = periodo.strip().lower()
+        if periodo not in _VALID_PERIODOS:
+            periodo = None
+
+    tipo = (tipo or _DEFAULT_TIPO).strip().lower()
+    if tipo not in _VALID_TIPOS:
+        tipo = _DEFAULT_TIPO
 
     logger.info(
-        "web_search_tool: inicio query=%r periodo=%r serper_key=%s",
+        "web_search_tool: inicio query=%r periodo=%r tipo=%r serper_key=%s",
         query,
         periodo,
+        tipo,
         bool(settings.serper_api_key),
     )
     try:
@@ -164,6 +246,8 @@ async def web_search_tool(
             kwargs["lang"] = lang
         if "mexico" in params:
             kwargs["mexico"] = mexico
+        if "tipo" in params:
+            kwargs["tipo"] = tipo
         items, aviso = await fn(query, periodo, **kwargs)
     except Exception as exc:  # red de seguridad: nunca propagar
         logger.exception(
@@ -179,11 +263,14 @@ async def web_search_tool(
 
     if not items:
         logger.warning(
-            "web_search_tool sin resultados para %r (periodo=%s)",
+            "web_search_tool sin resultados para %r (periodo=%s tipo=%s)",
             query,
             periodo,
+            tipo,
         )
         return "ERROR: Serper y DDG no devolvieron resultados"
+
+    items = await _enrich_and_order(items)
 
     text = _format_web_search_tool(items)
     if aviso:
@@ -193,11 +280,51 @@ async def web_search_tool(
     return text
 
 
+async def _enrich_and_order(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Resuelve enlaces google.com/goto, hace fetch de los 2 mejores
+    resultados y ordena las redes sociales al final."""
+    # 1) Resolver o descartar enlaces google.com/goto.
+    resolved: list[dict[str, Any]] = []
+    for it in items:
+        href = (it.get("href") or "").strip()
+        if not href:
+            continue
+        if _is_google_goto(href):
+            real = await _resolve_google_goto(href)
+            if not real:
+                logger.info("Descartado: %s motivo=google_goto", href)
+                continue
+            it = {**it, "href": real}
+        resolved.append(it)
+
+    # 2) Ordenar: no-sociales primero, sociales al final.
+    non_social = [it for it in resolved if not _is_social_url(it["href"])]
+    social = [it for it in resolved if _is_social_url(it["href"])]
+    ordered = non_social + social
+
+    # 3) Fetch de los 2 mejores resultados no sociales.
+    fetch_targets = [
+        it for it in ordered if not _is_social_url(it["href"])
+    ][:_FETCH_TOP_N]
+    if fetch_targets:
+        results = await asyncio.gather(
+            *(fetch_page_text(it["href"]) for it in fetch_targets),
+            return_exceptions=True,
+        )
+        for it, res in zip(fetch_targets, results):
+            if isinstance(res, str) and res:
+                it["excerpt"] = res[:_FETCH_MAX_CHARS].strip()
+    return ordered
+
+
 async def _web_search_tool_results(
     query: str,
-    periodo: str,
+    periodo: str | None,
     lang: str = "es",
     mexico: bool = False,
+    tipo: str = _DEFAULT_TIPO,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Obtiene resultados normalizados para la herramienta.
 
@@ -205,21 +332,20 @@ async def _web_search_tool_results(
     filtro de fecha (los datos pueden ser antiguos).
 
     Orden de intentos:
-    1. Endpoint news de DDG (si la consulta parece de noticias).
-    2. Cadena Serper -> DuckDuckGo con `tbs=qdr:<periodo>`.
-    3. Cadena con `tbs=qdr:y`.
-    4. Cadena sin filtro de fecha.
+    1. Serper /search (y /news si `tipo == "noticias"`).
+    2. DDG news (si `tipo == "noticias"`).
+    3. DDG text.
     """
-    # 1) Serper: siempre /search; además /news si la consulta es de noticias.
+    # 1) Serper: siempre /search; además /news si tipo == "noticias".
     if settings.serper_api_key:
         try:
-            tbs = f"qdr:{periodo}"
+            tbs = f"qdr:{periodo}" if periodo else None
             gl, hl = _detect_gl_hl(query)
             if mexico:
                 gl = "mx"
             if lang == "es":
                 hl = "es"
-            is_news = _is_news_query(query)
+            is_news = tipo == "noticias"
             if is_news:
                 news_raw, search_raw = await asyncio.gather(
                     _serper_post(
@@ -300,8 +426,8 @@ async def _web_search_tool_results(
                 "web_search_tool: Serper falló para %r", query
             )
 
-    # 2) Respaldo: DDG texto (news si es de noticias, si no text).
-    if _is_news_query(query):
+    # 2) Respaldo: DDG texto (news si tipo == "noticias", si no text).
+    if tipo == "noticias":
         try:
             raw = await asyncio.to_thread(
                 _search_news_sync, query, _WEB_SEARCH_TOOL_MAX_RESULTS
@@ -334,7 +460,8 @@ def _format_web_search_tool(items: list[dict[str, Any]]) -> str:
     for i, it in enumerate(items[:_WEB_SEARCH_TOOL_MAX_RESULTS], start=1):
         title = (it.get("title") or "(sin título)").strip()
         date = (it.get("date") or "").strip()
-        snippet = (it.get("body") or "").strip()
+        excerpt = (it.get("excerpt") or "").strip()
+        snippet = excerpt or (it.get("body") or "").strip()
         if len(snippet) > _WEB_SEARCH_TOOL_SNIPPET_CHARS:
             snippet = snippet[:_WEB_SEARCH_TOOL_SNIPPET_CHARS].rstrip() + "…"
         href = (it.get("href") or "").strip()
