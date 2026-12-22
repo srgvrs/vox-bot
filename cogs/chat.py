@@ -461,6 +461,31 @@ def _cost_footer(result: Any) -> str:
     return f"\n-# ~${result.cost_usd:.6f} · {result.model}"
 
 
+def _detect_lang(text: str) -> str:
+    """Heurística simple: 'es' si el texto parece español, si no 'en'."""
+    low = text.lower()
+    es_markers = (
+        " qué ", " que ", " cómo ", " como ", " cuál ", " cual ",
+        " cuándo ", " cuando ", " dónde ", " donde ", " por qué ",
+        " noticias ", " hoy ", " ayer ", " última ", " ultima ",
+        " méxico ", " mexico ", " el ", " la ", " los ", " las ",
+        " de ", " en ", " y ", " para ", " con ",
+    )
+    padded = f" {low} "
+    return "es" if any(m in padded for m in es_markers) else "en"
+
+
+def _is_mexico_query(text: str) -> bool:
+    """True si la consulta menciona México o temas claramente mexicanos."""
+    low = text.lower()
+    markers = (
+        "méxico", "mexico", "cdmx", "cdmx", "guadalajara", "monterrey",
+        "amlo", "sheinbaum", "morena", "ine ", "peso mexicano",
+        "noticias de méxico", "noticias de mexico",
+    )
+    return any(m in low for m in markers)
+
+
 def _choose_provider(text: str) -> str:
     """Elige el proveedor según la complejidad de la pregunta.
 
@@ -734,12 +759,13 @@ def _build_messages(
         "automáticamente.\n"
         "Reglas de respuesta cuando uses web_search:\n"
         "- Responde SIEMPRE en español.\n"
-        "- Estructura la respuesta en 3 a 5 puntos (viñetas con '-'), cada "
-        "uno con un dato concreto y su fecha (p. ej. '2026-12-15: ...').\n"
+        "- Si la pregunta es sobre noticias o actualidad, presenta entre 3 "
+        "y 5 noticias distintas, una por viñeta ('- ').\n"
+        "- Cada viñeta debe incluir: (1) el dato concreto, (2) la fecha del "
+        "resultado (p. ej. '2026-12-15: ...') y (3) la URL en formato "
+        "[título](url).\n"
         "- Usa SOLO la información de los resultados devueltos por la "
         "herramienta; no añadas datos de memoria ni supongas.\n"
-        "- Incluye la URL de cada resultado que uses, en formato "
-        "[título](url).\n"
         "- Si los resultados no son relevantes para la pregunta, dilo "
         "explícitamente ('los resultados no son relevantes') en lugar de "
         "forzar una respuesta.",
@@ -1111,7 +1137,12 @@ class Chat(commands.Cog):
         if buscar:
             # Búsqueda explícita: formato compacto (título, snippet, URL).
             try:
-                web_context = await buscar_web(texto, n=4)
+                web_context = await buscar_web(
+                    texto,
+                    n=4,
+                    lang=_detect_lang(texto),
+                    mexico=_is_mexico_query(texto),
+                )
             except Exception:
                 logger.exception(
                     "buscar_web falló (/preguntar) usuario=%s consulta=%r",
@@ -1314,6 +1345,10 @@ class Chat(commands.Cog):
             )
             tool_calls = getattr(result, "tool_calls", None)
             if not tool_calls:
+                logger.info(
+                    "Respuesta final del modelo (recortada): %s",
+                    (getattr(result, "text", "") or "")[:1500],
+                )
                 return result
 
             # Reenviar el mensaje del asistente tal cual (con tool_calls).
@@ -1375,6 +1410,11 @@ class Chat(commands.Cog):
                     _collect_fuentes(output, fuentes)
                 if contexto_libros is not None and name == "buscar_libros":
                     contexto_libros.append(output)
+                if name == "web_search":
+                    logger.info(
+                        "web_search devolvió al modelo (recortado): %s",
+                        (output or "")[:1500],
+                    )
                 messages.append(
                     {
                         "role": "tool",
@@ -1384,7 +1424,12 @@ class Chat(commands.Cog):
                 )
 
         # Rondas agotadas: última llamada sin herramientas para forzar texto.
-        return await self._ask(messages, preferred_provider, tools=None)
+        final = await self._ask(messages, preferred_provider, tools=None)
+        logger.info(
+            "Respuesta final del modelo (recortada): %s",
+            (getattr(final, "text", "") or "")[:1500],
+        )
+        return final
 
     async def _verificar_citas(
         self,

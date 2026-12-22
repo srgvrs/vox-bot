@@ -364,7 +364,10 @@ def _is_news_query(query: str) -> bool:
 
 
 async def search_results(
-    query: str, max_results: int = _MAX_RESULTS
+    query: str,
+    max_results: int = _MAX_RESULTS,
+    lang: str = "es",
+    mexico: bool = False,
 ) -> list[dict[str, Any]]:
     """Busca en la web y devuelve una lista de resultados normalizados.
 
@@ -372,6 +375,7 @@ async def search_results(
     Usa caché TTL por consulta normalizada.
     Para consultas de noticias usa el endpoint news de DDG (artículos reales
     con fuente y fecha); si falla, cae al endpoint web normal.
+    `lang` y `mexico` se usan para ajustar `gl`/`hl` en Serper.
     """
     key = normalize_query(query)
     cached = _results_cache.get(key)
@@ -456,15 +460,24 @@ def _normalize_results(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-async def buscar_web(q: str, n: int = 4) -> str:
+async def buscar_web(
+    q: str,
+    n: int = 4,
+    lang: str = "es",
+    mexico: bool = False,
+) -> str:
     """Busca en la web y devuelve un texto plano con título, snippet y URL.
 
     - Usa `ddgs` (síncrono) vía `asyncio.to_thread` a través de `search_results`.
     - Cada snippet se recorta a 500 caracteres.
+    - `lang` y `mexico` se propagan a `search_results` para ajustar
+      `gl`/`hl` en Serper y el idioma de la query.
     - Devuelve "" si no hay resultados o si la búsqueda falla.
     """
     try:
-        items = await search_results(q, max_results=n)
+        items = await search_results(
+            q, max_results=n, lang=lang, mexico=mexico
+        )
     except Exception:
         logger.exception("buscar_web falló para %r", q)
         return ""
@@ -565,16 +578,22 @@ def _filter_useful(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _serper_post(
-    url: str, query: str, tbs: str | None, num: int
+    url: str,
+    query: str,
+    tbs: str | None,
+    num: int,
+    gl: str = "us",
+    hl: str = "en",
 ) -> list[dict[str, Any]]:
     """POST a un endpoint de Serper y devuelve la lista cruda de resultados.
 
     Lanza excepción si la petición falla o si no hay API key.
+    `gl` y `hl` controlan país e idioma de los resultados.
     """
     api_key = settings.serper_api_key
     if not api_key:
         raise RuntimeError("SERPER_API_KEY no configurada")
-    payload: dict[str, Any] = {"q": query, "num": num, "gl": "us", "hl": "en"}
+    payload: dict[str, Any] = {"q": query, "num": num, "gl": gl, "hl": hl}
     if tbs:
         payload["tbs"] = tbs
     headers = {
@@ -706,7 +725,12 @@ def _combine_serper_results(
     return combined[:_COMBINED_MAX_RESULTS]
 
 
-async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
+async def web_search_tool(
+    query: str,
+    periodo: str = _DEFAULT_PERIODO,
+    lang: str = "es",
+    mexico: bool = False,
+) -> str:
     """Herramienta `web_search` para function calling.
 
     - Usa la cadena existente (Serper -> DuckDuckGo) y el endpoint de noticias
@@ -737,7 +761,9 @@ async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
         bool(settings.serper_api_key),
     )
     try:
-        items, aviso = await _web_search_tool_results(query, periodo)
+        items, aviso = await _web_search_tool_results(
+            query, periodo, lang=lang, mexico=mexico
+        )
     except Exception as exc:  # red de seguridad: nunca propagar
         logger.exception(
             "web_search_tool falló para %r: %s", query, exc
@@ -767,7 +793,10 @@ async def web_search_tool(query: str, periodo: str = _DEFAULT_PERIODO) -> str:
 
 
 async def _web_search_tool_results(
-    query: str, periodo: str
+    query: str,
+    periodo: str,
+    lang: str = "es",
+    mexico: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Obtiene resultados normalizados para la herramienta.
 
@@ -784,9 +813,17 @@ async def _web_search_tool_results(
     if _is_news_query(query) and settings.serper_api_key:
         try:
             tbs = f"qdr:{periodo}"
+            gl = "mx" if mexico else "us"
+            hl = "es" if lang == "es" else "en"
             news_raw, search_raw = await asyncio.gather(
-                _serper_post(_SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS),
-                _serper_post(_SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS),
+                _serper_post(
+                    _SERPER_NEWS_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                    gl=gl, hl=hl,
+                ),
+                _serper_post(
+                    _SERPER_SEARCH_URL, query, tbs, _COMBINED_MAX_RESULTS,
+                    gl=gl, hl=hl,
+                ),
                 return_exceptions=True,
             )
             news_items = (
