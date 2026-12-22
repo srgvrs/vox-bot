@@ -36,7 +36,11 @@ from ai.web_search import (
     search_context,
     search_results,
 )
-from ai.web_search.wiki_intent import detect_wiki_intent, fetch_wiki_article
+from ai.web_search.wiki_intent import (
+    detect_wiki_intent,
+    fetch_wiki_article,
+    format_wiki_response,
+)
 from chatbot.discord_utils import (
     _cost_footer,
     _is_admin,
