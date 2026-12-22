@@ -45,3 +45,11 @@ class DailyUserLimiter:
             return False
         self._counts[key] = used + 1
         return True
+
+    async def check(self, user_id: int) -> bool:
+        """Versión async de `is_allowed` (para usar en handlers async)."""
+        return self.is_allowed(user_id)
+
+    async def consume_async(self, user_id: int) -> bool:
+        """Versión async de `consume` (para usar en handlers async)."""
+        return self.consume(user_id)

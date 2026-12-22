@@ -92,3 +92,8 @@ def _is_admin(interaction: discord.Interaction) -> bool:
         return True
     perms = getattr(interaction.user, "guild_permissions", None)
     return bool(perms and perms.administrator)
+
+
+def _is_admin_id(user_id: int) -> bool:
+    """True si el user_id está en ADMIN_USER_IDS (sin objeto Interaction)."""
+    return user_id in settings.admin_user_ids

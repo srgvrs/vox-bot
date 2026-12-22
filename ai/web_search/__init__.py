@@ -23,9 +23,21 @@ from ai.web_search.detect import (
     needs_web_search,
 )
 from ai.web_search.fetch import fetch_page_text
+from ai.web_search.tavily import (
+    TavilyAuthError,
+    TavilyError,
+    TavilyRateLimitError,
+    tavily_crawl,
+    tavily_extract,
+    tavily_research,
+    tavily_search,
+)
 from ai.web_search.tool import _web_search_tool_results, web_search_tool
 
 __all__ = [
+    "TavilyAuthError",
+    "TavilyError",
+    "TavilyRateLimitError",
     "buscar_web",
     "current_date_es",
     "current_year",
@@ -33,5 +45,9 @@ __all__ = [
     "needs_web_search",
     "search_context",
     "search_results",
+    "tavily_crawl",
+    "tavily_extract",
+    "tavily_research",
+    "tavily_search",
     "web_search_tool",
 ]

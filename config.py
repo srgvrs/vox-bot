@@ -313,6 +313,15 @@ class Settings:
     # Tavily (proveedor principal de búsqueda web)
     tavily_timeout_s: int = _int("TAVILY_TIMEOUT_S", 8)
     tavily_max_results: int = _int("TAVILY_MAX_RESULTS", 5)
+    tavily_extract_depth: str = os.getenv("TAVILY_EXTRACT_DEPTH", "basic")
+    tavily_crawl_limit: int = _int("TAVILY_CRAWL_LIMIT", 10)
+    tavily_crawl_max_depth: int = _int("TAVILY_CRAWL_MAX_DEPTH", 2)
+    tavily_research_model: str = os.getenv("TAVILY_RESEARCH_MODEL", "auto")
+    tavily_research_timeout_s: int = _int("TAVILY_RESEARCH_TIMEOUT_S", 180)
+    tavily_daily_search_limit: int = _int("TAVILY_DAILY_SEARCH_LIMIT", 50)
+    tavily_daily_extract_limit: int = _int("TAVILY_DAILY_EXTRACT_LIMIT", 20)
+    tavily_daily_research_limit: int = _int("TAVILY_DAILY_RESEARCH_LIMIT", 3)
+    tavily_daily_global_credits: int = _int("TAVILY_DAILY_GLOBAL_CREDITS", 500)
     # Tope total para Tavily + Serper + fetch (evita acumulación).
     web_search_total_timeout_s: int = _int("WEB_SEARCH_TOTAL_TIMEOUT_S", 20)
     # Límite de caracteres por fuente tras la limpieza de texto.

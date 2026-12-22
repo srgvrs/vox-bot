@@ -298,12 +298,23 @@ class Chat(commands.Cog):
         fragment_ids: list[str] = []
         try:
             async with message.channel.typing():
+                async def _on_status(texto: str) -> None:
+                    try:
+                        await message.channel.send(
+                            texto,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                    except discord.HTTPException:
+                        logger.debug("No se pudo enviar estado de tool: %s", texto)
+
                 result = await self._run_tool_loop(
                     messages,
                     provider,
                     fuentes=fuentes,
                     contexto_libros=contexto_libros,
                     fragment_ids=fragment_ids,
+                    user_id=message.author.id,
+                    on_status=_on_status,
                 )
                 # Fallback legado: si el modelo no supo responder y no se buscó
                 # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -554,12 +565,24 @@ class Chat(commands.Cog):
         contexto_libros: list[str] = []
         fragment_ids: list[str] = []
         try:
+            async def _on_status(texto: str) -> None:
+                try:
+                    await interaction.followup.send(
+                        texto,
+                        ephemeral=True,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except discord.HTTPException:
+                    logger.debug("No se pudo enviar estado de tool: %s", texto)
+
             result = await self._run_tool_loop(
                 messages,
                 provider,
                 fuentes=fuentes,
                 contexto_libros=contexto_libros,
                 fragment_ids=fragment_ids,
+                user_id=interaction.user.id,
+                on_status=_on_status,
             )
             # Fallback legado: si el modelo no supo responder y no se buscó
             # aún, buscar y reintentar (solo con USE_LEGACY_TRIGGER).
@@ -687,6 +710,8 @@ class Chat(commands.Cog):
         fuentes: list[tuple[str, str]] | None = None,
         contexto_libros: list[str] | None = None,
         fragment_ids: list[str] | None = None,
+        user_id: int = 0,
+        on_status: Callable[[str], Awaitable[None]] | None = None,
     ) -> Any:
         """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
 
@@ -703,6 +728,8 @@ class Chat(commands.Cog):
             fuentes=fuentes,
             contexto_libros=contexto_libros,
             fragment_ids=fragment_ids,
+            user_id=user_id,
+            on_status=on_status,
         )
 
     async def _verificar_citas(
@@ -954,6 +981,177 @@ class Chat(commands.Cog):
             f"**Hora:** {hora} ({zona})",
             ephemeral=True,
         )
+
+    # --- Grupo /tavily ----------------------------------------------------
+
+    tavily_group = app_commands.Group(
+        name="tavily", description="Búsqueda, extracción e investigación con Tavily"
+    )
+
+    @tavily_group.command(name="buscar", description="Busca en la web con Tavily")
+    async def tavily_buscar(
+        self, interaction: discord.Interaction, query: str
+    ) -> None:
+        from ai.web_search.tavily import TavilyError, tavily_search
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            results = await tavily_search(query)
+        except TavilyError as exc:
+            await interaction.followup.send(
+                f"Tavily falló: {exc}", ephemeral=True
+            )
+            return
+        if not results:
+            await interaction.followup.send(
+                "Sin resultados.", ephemeral=True
+            )
+            return
+        lines = []
+        for r in results[:5]:
+            title = r.get("title") or "(sin título)"
+            href = r.get("href") or ""
+            body = (r.get("body") or "")[:200]
+            lines.append(f"**{title}**\n{href}\n{body}") if False else lines.append(f"**{title}**\n{href}\n{body}")
+        await interaction.followup.send(
+            "\n\n".join(lines)[:1900], ephemeral=True
+        )
+
+    @tavily_group.command(
+        name="extraer", description="Extrae contenido de URLs con Tavily"
+    )
+    async def tavily_extraer(
+        self, interaction: discord.Interaction, urls: str
+    ) -> None:
+        from ai.web_search.tavily import TavilyError, tavily_extract
+
+        url_list = [u.strip() for u in urls.split() if u.strip()][:20]
+        if not url_list:
+            await interaction.response.send_message(
+                "Pasa al menos una URL.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            data = await tavily_extract(url_list)
+        except TavilyError as exc:
+            await interaction.followup.send(
+                f"Tavily falló: {exc}", ephemeral=True
+            )
+            return
+        results = data.get("results") or []
+        if not results:
+            await interaction.followup.send(
+                "Sin contenido extraído.", ephemeral=True
+            )
+            return
+        lines = []
+        for r in results[:5]:
+            url = r.get("url") or ""
+            content = (r.get("raw_content") or "")[:400]
+            lines.append(f"**{url}**\n{content}")
+        await interaction.followup.send(
+            "\n\n".join(lines)[:1900], ephemeral=True
+        )
+
+    @tavily_group.command(
+        name="rastrear", description="Rastrea un sitio con Tavily (solo admins)"
+    )
+    async def tavily_rastrear(
+        self,
+        interaction: discord.Interaction,
+        url: str,
+        limit: int = 10,
+        depth: int = 2,
+    ) -> None:
+        from ai.web_search.tavily import TavilyError, tavily_crawl
+
+        if not _is_admin(interaction):
+            await interaction.response.send_message(
+                "Solo administradores pueden usar este comando.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            data = await tavily_crawl(url, limit=limit, max_depth=depth)
+        except TavilyError as exc:
+            await interaction.followup.send(
+                f"Tavily falló: {exc}", ephemeral=True
+            )
+            return
+        results = data.get("results") or []
+        await interaction.followup.send(
+            f"Rastreadas {len(results)} páginas desde {url}.",
+            ephemeral=True,
+        )
+
+    @tavily_group.command(
+        name="investigar",
+        description="Investigación profunda con streaming (solo admins)",
+    )
+    async def tavily_investigar(
+        self, interaction: discord.Interaction, query: str
+    ) -> None:
+        from ai.web_search.tavily import (
+            TavilyError,
+            TavilyRateLimitError,
+            tavily_research,
+        )
+
+        if not _is_admin(interaction):
+            await interaction.response.send_message(
+                "Solo administradores pueden usar este comando.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        buffer = ""
+        last_edit = 0.0
+        try:
+            stream = await tavily_research(query, stream=True)
+            async for chunk in stream:  # type: ignore[union-attr]
+                text = ""
+                if isinstance(chunk, dict):
+                    text = (
+                        chunk.get("content")
+                        or chunk.get("delta")
+                        or chunk.get("text")
+                        or ""
+                    )
+                if not text:
+                    continue
+                buffer += text
+                now = time.monotonic()
+                if now - last_edit >= 1.5:
+                    last_edit = now
+                    try:
+                        await interaction.edit_original_response(
+                            content=buffer[:1900]
+                        )
+                    except discord.HTTPException:
+                        pass
+            if buffer:
+                await interaction.edit_original_response(
+                    content=buffer[:1900]
+                )
+            else:
+                await interaction.edit_original_response(
+                    content="Investigación completada sin contenido."
+                )
+        except TavilyRateLimitError:
+            await interaction.edit_original_response(
+                content="Cuota de Tavily agotada (429)."
+            )
+        except TavilyError as exc:
+            await interaction.edit_original_response(
+                content=f"Tavily falló: {exc}"
+            )
+        except Exception as exc:
+            logger.exception("Error en /tavily investigar")
+            await interaction.edit_original_response(
+                content=f"Error inesperado: {type(exc).__name__}"
+            )
 
     @chat_group.command(name="estado", description="Estado del chatbot")
     async def estado(self, interaction: discord.Interaction) -> None:

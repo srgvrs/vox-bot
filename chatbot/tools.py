@@ -9,6 +9,7 @@ from typing import Any
 
 from ai.knowledge import biblioteca_activa, buscar_libros, listar_libros_info
 from ai.social_feeds import fuentes_sociales
+from ai.tools.tavily_tools import TAVILY_TOOLS, execute_tavily_tool
 from ai.web_search import web_search_tool
 
 logger = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ def _tools_para_peticion() -> list[dict[str, Any]]:
     reflejar libros añadidos en caliente (la lista de libros es barata de
     leer: un `iterdir` sobre data/knowledge/libros/).
     """
-    tools = [_TOOL_WEB_SEARCH, _TOOL_FUENTES_SOCIALES]
+    tools = [_TOOL_WEB_SEARCH, _TOOL_FUENTES_SOCIALES, *TAVILY_TOOLS]
     if biblioteca_activa():
         tool_libros = {
             "type": "function",
@@ -229,9 +230,50 @@ def _filter_kwargs(
     return filtered
 
 
+async def _tavily_search_handler(
+    query: str,
+    max_results: int | None = None,
+    *,
+    user_id: int = 0,
+    on_status: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    """Handler de la tool `tavily_search` (delega en execute_tavily_tool)."""
+    args: dict[str, Any] = {"query": query}
+    if max_results is not None:
+        args["max_results"] = max_results
+    return await execute_tavily_tool("tavily_search", args, user_id, on_status)
+
+
+async def _tavily_extract_handler(
+    urls: list[str],
+    *,
+    user_id: int = 0,
+    on_status: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    """Handler de la tool `tavily_extract`."""
+    return await execute_tavily_tool(
+        "tavily_extract", {"urls": urls}, user_id, on_status
+    )
+
+
+async def _tavily_research_handler(
+    query: str,
+    *,
+    user_id: int = 0,
+    on_status: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    """Handler de la tool `tavily_research`."""
+    return await execute_tavily_tool(
+        "tavily_research", {"query": query}, user_id, on_status
+    )
+
+
 # Mapa nombre -> handler async. Fácil de ampliar con más herramientas.
 HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "web_search": web_search_tool,
     "fuentes_sociales": fuentes_sociales,
     "buscar_libros": _buscar_libros_tool,
+    "tavily_search": _tavily_search_handler,
+    "tavily_extract": _tavily_extract_handler,
+    "tavily_research": _tavily_research_handler,
 }

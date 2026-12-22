@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json as _json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import aiohttp
@@ -86,6 +88,8 @@ async def _run_tool_loop(
     fuentes: list[tuple[str, str]] | None = None,
     contexto_libros: list[str] | None = None,
     fragment_ids: list[str] | None = None,
+    user_id: int = 0,
+    on_status: Callable[[str], Awaitable[None]] | None = None,
 ) -> Any:
     """Bucle de function calling: hasta `_MAX_TOOL_ROUNDS` rondas.
 
@@ -208,6 +212,15 @@ async def _run_tool_loop(
                         if name == "web_search":
                             web_search_calls += 1
                         safe_args = _filter_kwargs(handler, args, name)
+                        # Inyectar user_id y on_status si el handler los acepta.
+                        try:
+                            sig = inspect.signature(handler)
+                            if "user_id" in sig.parameters:
+                                safe_args.setdefault("user_id", user_id)
+                            if "on_status" in sig.parameters:
+                                safe_args.setdefault("on_status", on_status)
+                        except (TypeError, ValueError):
+                            pass
                         output = await handler(**safe_args)
                 except Exception as exc:
                     logger.exception(
