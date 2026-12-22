@@ -198,7 +198,9 @@ class Settings:
     # Chatbot con IA (APIs compatibles con OpenAI Chat Completions)
     ai_providers: tuple[str, ...] = tuple(
         x.strip().lower()
-        for x in os.getenv("AI_PROVIDERS", "groq,openrouter,deepseek").split(",")
+        for x in os.getenv(
+            "AI_PROVIDERS", "groq,gemini,openrouter,deepseek"
+        ).split(",")
         if x.strip()
     )
     ai_timeout_seconds: int = _int("AI_TIMEOUT_SECONDS", 20)
@@ -237,6 +239,16 @@ class Settings:
         "GROQ_CHAT_MODEL", "openai/gpt-oss-20b"
     )
     groq_chat_model_from_env: bool = bool(os.getenv("GROQ_CHAT_MODEL"))
+
+    # Gemini (endpoint compatible con OpenAI). Respaldo entre Groq y DeepSeek.
+    gemini_base_url: str = os.getenv(
+        "GEMINI_BASE_URL",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    )
+    gemini_api_key: str = field(
+        default_factory=lambda: os.getenv("GEMINI_API_KEY", ""), repr=False
+    )
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
     openrouter_base_url: str = os.getenv(
         "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"

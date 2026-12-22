@@ -71,6 +71,7 @@ _PROVIDER_LABELS = {
     "groq": "Groq",
     "groq_qwen": "Groq · Qwen",
     "groq_openai": "Groq · OpenAI",
+    "gemini": "Gemini",
     "openrouter": "OpenRouter",
     "deepseek": "DeepSeek",
 }
@@ -523,8 +524,9 @@ def _classify_failure(
 ) -> str:
     """Clasifica el fallo agregado de todos los proveedores.
 
-    - "quota_both": Groq y DeepSeek fallaron por límite/saldo.
-    - "quota_groq_deepseek_off": Groq por límite y DeepSeek desactivado.
+    - "quota_both": todos los proveedores activos fallaron por límite/saldo.
+    - "quota_groq_deepseek_off": Groq por límite y DeepSeek desactivado
+      (sin otros proveedores activos que hayan respondido).
     - "other": cualquier otro caso.
     """
     groq_failures = [
@@ -534,7 +536,9 @@ def _classify_failure(
     groq_quota = bool(groq_failures) and all(f.quota for f in groq_failures)
     if groq_quota and not deepseek_on:
         return "quota_groq_deepseek_off"
-    if groq_quota and deepseek_failure is not None and deepseek_failure.quota:
+    # "Sin tokens" solo si TODOS los proveedores que fallaron lo hicieron
+    # por cuota/saldo (Groq, Gemini, OpenRouter, DeepSeek...).
+    if failures and all(f.quota for f in failures.values()):
         return "quota_both"
     return "other"
 
@@ -712,7 +716,12 @@ def _build_entries() -> list[AIEntry]:
             if entry is not None:
                 entries.append(entry)
             continue
-        if provider == "openrouter":
+        if provider == "gemini":
+            env_var = "GEMINI_API_KEY"
+            api_key = settings.gemini_api_key
+            base_url = settings.gemini_base_url
+            model = settings.gemini_model
+        elif provider == "openrouter":
             env_var = "OPENROUTER_API_KEY"
             api_key = settings.openrouter_api_key
             base_url = settings.openrouter_base_url
