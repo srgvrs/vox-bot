@@ -29,7 +29,7 @@ from ai.web_search import (
     search_context,
     search_results,
 )
-from ai.web_search.wiki_intent import detect_wiki_intent, format_wiki_response
+from ai.web_search.wiki_intent import detect_wiki_intent, fetch_wiki_article
 from chatbot.discord_utils import (
     _cost_footer,
     _is_admin,
@@ -1007,7 +1007,7 @@ class Chat(commands.Cog):
             )
             return
         await interaction.response.defer()
-        respuesta = await format_wiki_response(tema)
+        _, respuesta = await fetch_wiki_article(tema)
         await interaction.followup.send(
             respuesta,
             allowed_mentions=discord.AllowedMentions.none(),

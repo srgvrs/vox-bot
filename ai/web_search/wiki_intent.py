@@ -56,19 +56,25 @@ def _looks_ambiguous(query: str, hits: list) -> bool:
     return True
 
 
-async def format_wiki_response(tema: str) -> str:
-    """Consulta Wikipedia y devuelve el texto final para el usuario."""
+async def fetch_wiki_article(tema: str) -> tuple[bool, str]:
+    """Consulta Wikipedia y devuelve `(encontrado, texto)`.
+
+    - `encontrado=True` si se obtuvo un artículo (resumen + enlace) o una
+      lista de opciones para un término ambiguo.
+    - `encontrado=False` si no hay artículo, si la búsqueda falló o si el
+      tema está vacío. En ese caso `texto` es un mensaje explicativo.
+    """
     tema = (tema or "").strip()
     if not tema:
-        return "Dime qué tema quieres buscar en Wikipedia."
+        return False, "Dime qué tema quieres buscar en Wikipedia."
     try:
         hits = await search_titles(tema, limit=_MAX_OPTIONS + 2)
     except WikipediaError as exc:
         logger.warning("Wikipedia search falló para %r: %s", tema, exc)
-        return "No pude buscar en Wikipedia en este momento. Intenta más tarde."
+        return False, "No pude buscar en Wikipedia en este momento. Intenta más tarde."
 
     if not hits:
-        return (
+        return False, (
             f"No encontré un artículo en Wikipedia para **{tema}**. "
             "Prueba con otra palabra o usa `investiga` para una búsqueda más amplia."
         )
@@ -78,17 +84,17 @@ async def format_wiki_response(tema: str) -> str:
         for hit in hits[:_MAX_OPTIONS]:
             url = f"https://es.wikipedia.org/wiki/{hit.title.replace(' ', '_')}"
             lines.append(f"• [{hit.title}]({url})")
-        return "\n".join(lines)
+        return True, "\n".join(lines)
 
     top = hits[0]
     try:
         summary = await get_summary(top.title)
     except WikipediaError as exc:
         logger.warning("Wikipedia summary falló para %r: %s", top.title, exc)
-        return "No pude obtener el resumen de Wikipedia en este momento."
+        return False, "No pude obtener el resumen de Wikipedia en este momento."
 
     if summary is None:
-        return (
+        return False, (
             f"No encontré un artículo en Wikipedia para **{tema}**. "
             "Prueba con otra palabra o usa `investiga` para una búsqueda más amplia."
         )
@@ -96,4 +102,10 @@ async def format_wiki_response(tema: str) -> str:
     extract = summary.extract.strip()
     if len(extract) > 1500:
         extract = extract[:1500].rstrip() + "…"
-    return f"{extract}\n\n🔗 {summary.url}"
+    return True, f"{extract}\n\n🔗 {summary.url}"
+
+
+async def format_wiki_response(tema: str) -> str:
+    """Consulta Wikipedia y devuelve el texto final para el usuario."""
+    _, texto = await fetch_wiki_article(tema)
+    return texto
