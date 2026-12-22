@@ -399,8 +399,17 @@ async def search_results(
             raw = await asyncio.to_thread(
                 _search_sync, effective_query, max_results
             )
-        except Exception:
-            logger.exception("Búsqueda web falló para %r", query)
+        except Exception as exc:
+            # "No results found" es un resultado normal, no un fallo real:
+            # se registra como info para no ensuciar el log con tracebacks.
+            if "no results" in str(exc).lower():
+                logger.info(
+                    "Búsqueda web sin resultados para %r (ddgs: %s)",
+                    query,
+                    exc,
+                )
+            else:
+                logger.exception("Búsqueda web falló para %r", query)
             return []
 
     items = _normalize_results(raw)
@@ -1111,12 +1120,27 @@ def _record_host_success(host: str) -> None:
 
 def _search_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     # ddgs es bloqueante: se ejecuta en un hilo aparte.
-    return DDGS().text(
-        query=query,
-        safesearch="moderate",
-        max_results=max_results,
-        backend="auto",
-    )
+    # `backend="auto"` a veces devuelve "No results found" cuando el backend
+    # elegido está limitado; se reintenta con backends explícitos antes de
+    # rendirse.
+    last_exc: Exception | None = None
+    for backend in ("auto", "duckduckgo", "brave", "google"):
+        try:
+            return DDGS().text(
+                query=query,
+                safesearch="moderate",
+                max_results=max_results,
+                backend=backend,
+            )
+        except Exception as exc:
+            last_exc = exc
+            if "no results" not in str(exc).lower():
+                # Error real (red, parseo, etc.): no tiene sentido probar
+                # otros backends.
+                raise
+    if last_exc is not None:
+        raise last_exc
+    return []
 
 
 def _search_news_sync(query: str, max_results: int) -> list[dict[str, Any]]:
