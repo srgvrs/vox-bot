@@ -148,7 +148,11 @@ async def web_search_tool(
         bool(settings.serper_api_key),
     )
     try:
-        items, aviso = await _web_search_tool_results(
+        # Resolver vía el paquete para que los monkeypatches sobre
+        # `ai.web_search._web_search_tool_results` surtan efecto.
+        import ai.web_search as _pkg
+
+        items, aviso = await _pkg._web_search_tool_results(
             query, periodo, lang=lang, mexico=mexico
         )
     except Exception as exc:  # red de seguridad: nunca propagar
