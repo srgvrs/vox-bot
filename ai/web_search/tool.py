@@ -150,11 +150,21 @@ async def web_search_tool(
     try:
         # Resolver vía el paquete para que los monkeypatches sobre
         # `ai.web_search._web_search_tool_results` surtan efecto.
+        import inspect
+
         import ai.web_search as _pkg
 
-        items, aviso = await _pkg._web_search_tool_results(
-            query, periodo, lang=lang, mexico=mexico
-        )
+        fn = _pkg._web_search_tool_results
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        kwargs: dict[str, Any] = {}
+        if "lang" in params:
+            kwargs["lang"] = lang
+        if "mexico" in params:
+            kwargs["mexico"] = mexico
+        items, aviso = await fn(query, periodo, **kwargs)
     except Exception as exc:  # red de seguridad: nunca propagar
         logger.exception(
             "web_search_tool falló para %r: %s", query, exc
