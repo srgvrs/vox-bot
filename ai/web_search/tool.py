@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from urllib.parse import parse_qs, urlparse
@@ -144,6 +145,8 @@ def _is_google_goto(url: str) -> bool:
 async def _resolve_google_goto(url: str) -> str | None:
     """Intenta resolver un enlace google.com/goto a su URL real.
 
+    Primero mira el parámetro `url`/`q`/`u` de la query. Si no está, hace
+    una petición sin seguir redirecciones y lee el header `Location`.
     Devuelve la URL destino si se puede resolver; None si falla.
     """
     try:
@@ -155,14 +158,15 @@ async def _resolve_google_goto(url: str) -> str | None:
                 return values[0]
     except ValueError:
         pass
-    # Fallback: seguir la redirección con una petición HEAD/GET corta.
+    # Fallback: leer el header Location sin seguir la redirección.
     try:
         timeout = aiohttp.ClientTimeout(total=5)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, allow_redirects=True) as resp:
-                final = str(resp.url)
-                if final and not _is_google_goto(final):
-                    return final
+            async with session.get(url, allow_redirects=False) as resp:
+                location = resp.headers.get("Location")
+                if location and location.startswith(("http://", "https://")):
+                    if not _is_google_goto(location):
+                        return location
     except Exception:
         return None
     return None
@@ -270,7 +274,7 @@ async def web_search_tool(
         )
         return "ERROR: Serper y DDG no devolvieron resultados"
 
-    items = await _enrich_and_order(items)
+    items = await _enrich_and_order(items, query)
 
     text = _format_web_search_tool(items)
     if aviso:
@@ -280,12 +284,35 @@ async def web_search_tool(
     return text
 
 
+def _rank_by_query(
+    items: list[dict[str, Any]], query: str
+) -> list[dict[str, Any]]:
+    """Ordena resultados por coincidencia con las palabras de la consulta.
+
+    Puntúa título + snippet + URL; las palabras más largas pesan más.
+    """
+    words = [
+        w for w in re.findall(r"\w+", query.lower()) if len(w) >= 3
+    ]
+    if not words:
+        return list(items)
+
+    def score(it: dict[str, Any]) -> int:
+        haystack = " ".join(
+            str(it.get(k) or "") for k in ("title", "body", "excerpt", "href")
+        ).lower()
+        return sum(len(w) for w in words if w in haystack)
+
+    return sorted(items, key=score, reverse=True)
+
+
 async def _enrich_and_order(
-    items: list[dict[str, Any]],
+    items: list[dict[str, Any]], query: str = ""
 ) -> list[dict[str, Any]]:
     """Resuelve enlaces google.com/goto, hace fetch de los 2 mejores
     resultados y ordena las redes sociales al final."""
-    # 1) Resolver o descartar enlaces google.com/goto.
+    # 1) Resolver enlaces google.com/goto. Si no se puede resolver, se
+    # conserva el resultado con título y snippet pero sin URL.
     resolved: list[dict[str, Any]] = []
     for it in items:
         href = (it.get("href") or "").strip()
@@ -294,9 +321,12 @@ async def _enrich_and_order(
         if _is_google_goto(href):
             real = await _resolve_google_goto(href)
             if not real:
-                logger.info("Descartado: %s motivo=google_goto", href)
-                continue
-            it = {**it, "href": real}
+                logger.info(
+                    "google_goto sin resolver, se conserva sin URL: %s", href
+                )
+                it = {**it, "href": ""}
+            else:
+                it = {**it, "href": real}
         resolved.append(it)
 
     # 2) Ordenar: no-sociales primero, sociales al final.
@@ -304,10 +334,12 @@ async def _enrich_and_order(
     social = [it for it in resolved if _is_social_url(it["href"])]
     ordered = non_social + social
 
-    # 3) Fetch de los 2 mejores resultados no sociales.
+    # 3) Fetch de los 2 mejores resultados no sociales, ordenados por
+    # coincidencia con las palabras de la consulta.
     fetch_targets = [
-        it for it in ordered if not _is_social_url(it["href"])
-    ][:_FETCH_TOP_N]
+        it for it in ordered if it["href"] and not _is_social_url(it["href"])
+    ]
+    fetch_targets = _rank_by_query(fetch_targets, query)[:_FETCH_TOP_N]
     if fetch_targets:
         results = await asyncio.gather(
             *(fetch_page_text(it["href"]) for it in fetch_targets),

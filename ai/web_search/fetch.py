@@ -4,10 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import ssl
 import time
 from urllib.parse import urlparse
 
 import aiohttp
+import certifi
 
 from config import settings
 from utils.cache import TTLCache
@@ -107,10 +109,13 @@ async def _fetch_with_retries(url: str) -> str:
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
     }
+    ssl_ctx = ssl.create_default_context(cafile=certifi.where())
     last_exc: Exception | None = None
     for attempt in range(_FETCH_RETRIES + 1):
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(
+                timeout=timeout, connector=aiohttp.TCPConnector(ssl=ssl_ctx)
+            ) as session:
                 async with session.get(url, headers=headers) as resp:
                     if resp.status >= 400:
                         raise aiohttp.ClientResponseError(
