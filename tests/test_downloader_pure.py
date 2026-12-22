@@ -21,12 +21,15 @@ def _patch_settings(**overrides):
     `from config import settings`, así que hay que parchear el nombre en el
     módulo donde se lee (ver docs/refactor_downloader.md §5).
     """
+    from config import settings as _real_settings
     from media import formats as _formats
     from media import recompress as _recompress
     from media import urls as _urls
-    from media import ytdlp as _ytdlp
 
-    base = {f: getattr(dl.settings, f) for f in dl.settings.__dataclass_fields__}
+    base = {
+        f: getattr(_real_settings, f)
+        for f in _real_settings.__dataclass_fields__
+    }
     base.update(overrides)
     fake = SimpleNamespace(**base)
 
@@ -36,7 +39,6 @@ def _patch_settings(**overrides):
                 mock.patch.object(dl, "settings", fake),
                 mock.patch.object(_urls, "settings", fake),
                 mock.patch.object(_formats, "settings", fake),
-                mock.patch.object(_ytdlp, "settings", fake),
                 mock.patch.object(_recompress, "settings", fake),
             ]
             for p in self._patchers:
