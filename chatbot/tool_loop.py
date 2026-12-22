@@ -8,7 +8,7 @@ from typing import Any
 
 import aiohttp
 
-from ai.client import AIChain, AIError
+from ai.client import AIChain, AIError, AIResult
 from chatbot.sources import _collect_fuentes
 from chatbot.tools import (
     HANDLERS,
@@ -41,6 +41,14 @@ _WEB_SEARCH_RULES = (
 
 # Máximo de rondas de tool calls antes de forzar una respuesta final.
 _MAX_TOOL_ROUNDS = 3
+
+# Mensaje cuando no se pudo obtener respuesta final tras agotar proveedores.
+_AVISO_SIN_RESPUESTA = (
+    "No pude completar la respuesta: el proveedor de IA no está disponible "
+    "ahora mismo (límite de uso o error temporal). Los resultados de las "
+    "herramientas ya obtenidos se conservaron, pero no se pudo generar el "
+    "texto final. Intenta de nuevo en unos minutos."
+)
 
 
 async def _ask(
@@ -100,10 +108,30 @@ async def _run_tool_loop(
     # Contador de llamadas a web_search en este mensaje (máx. 2).
     web_search_calls = 0
 
+    # Dedup de llamadas a herramientas: (nombre, args canónicos) ya ejecutados.
+    # Si el modelo repite la misma llamada, no se re-ejecuta; se le devuelve
+    # un aviso para que use el resultado anterior.
+    llamadas_vistas: set[tuple[str, str]] = set()
+
     for _round in range(_MAX_TOOL_ROUNDS):
-        result = await _ask(
-            chain, session, messages, preferred_provider, tools=tools
-        )
+        try:
+            result = await _ask(
+                chain, session, messages, preferred_provider, tools=tools
+            )
+        except AIError as exc:
+            # Todos los proveedores fallaron (p. ej. 429 en todos). Si ya
+            # tenemos resultados de herramientas en `messages`, intentamos
+            # una última llamada sin herramientas para forzar una respuesta
+            # con lo que ya hay. Si también falla, devolvemos un aviso claro
+            # sin inventar nada sobre el tema.
+            logger.warning(
+                "Tool loop: _ask falló (%s); se intenta respuesta final "
+                "sin herramientas con los resultados ya obtenidos.",
+                exc,
+            )
+            return await _final_sin_herramientas(
+                chain, session, messages, preferred_provider
+            )
         tool_calls = getattr(result, "tool_calls", None)
         if not tool_calls:
             logger.info(
@@ -134,9 +162,27 @@ async def _run_tool_loop(
                 args = _json.loads(raw_args) if raw_args else {}
             except (ValueError, TypeError):
                 args = {}
+            # Clave canónica para dedup: nombre + args ordenados.
+            try:
+                args_canon = _json.dumps(args, sort_keys=True, ensure_ascii=False)
+            except (TypeError, ValueError):
+                args_canon = raw_args
+            clave_llamada = (name, args_canon)
             handler = HANDLERS.get(name)
             if handler is None:
                 output = f"ERROR: herramienta desconocida {name!r}"
+            elif clave_llamada in llamadas_vistas:
+                # Llamada duplicada: no re-ejecutar; avisar al modelo.
+                logger.info(
+                    "Tool loop: llamada duplicada %s(%s) ignorada",
+                    name,
+                    args_canon[:200],
+                )
+                output = (
+                    "ERROR: ya se llamó a esta herramienta con estos mismos "
+                    "argumentos en este mensaje; usa el resultado anterior "
+                    "en lugar de repetir la llamada."
+                )
             elif name == "web_search" and web_search_calls >= _MAX_WEB_SEARCH_CALLS:
                 # Tope por mensaje: se le dice al modelo que ya no puede
                 # buscar más y que responda con lo que tenga.
@@ -145,6 +191,7 @@ async def _run_tool_loop(
                     "mensaje; responde con la información ya obtenida."
                 )
             else:
+                llamadas_vistas.add(clave_llamada)
                 try:
                     if name == "buscar_libros":
                         safe_args = _filter_kwargs(
@@ -188,11 +235,83 @@ async def _run_tool_loop(
             )
 
     # Rondas agotadas: última llamada sin herramientas para forzar texto.
-    final = await _ask(
-        chain, session, messages, preferred_provider, tools=None
+    return await _final_sin_herramientas(
+        chain, session, messages, preferred_provider
     )
-    logger.info(
-        "Respuesta final del modelo (recortada): %s",
-        (getattr(final, "text", "") or "")[:1500],
+
+
+async def _final_sin_herramientas(
+    chain: AIChain,
+    session: aiohttp.ClientSession,
+    messages: list[dict[str, Any]],
+    preferred_provider: str | None,
+) -> AIResult:
+    """Última llamada sin herramientas para forzar una respuesta en texto.
+
+    - Si `messages` contiene resultados de herramientas, se envía tal cual
+      con `tools=None` (los proveedores OpenAI-compatibles aceptan un
+      historial con `tool_calls` + `role: "tool"` aunque no se declaren
+      herramientas).
+    - Si el proveedor rechaza el historial (400 por `tool_calls` sin
+      `tools`), se añade un mensaje de usuario pidiendo resumir los
+      resultados ya obtenidos y se reintenta una vez.
+    - Si todo falla, se devuelve un `AIResult` sintético con un aviso
+      claro: NUNCA se inventa una respuesta sobre el tema.
+    """
+    try:
+        final = await _ask(
+            chain, session, messages, preferred_provider, tools=None
+        )
+        logger.info(
+            "Respuesta final del modelo (recortada): %s",
+            (getattr(final, "text", "") or "")[:1500],
+        )
+        return final
+    except AIError as exc:
+        logger.warning(
+            "Tool loop: respuesta final sin herramientas falló (%s); "
+            "se intenta con mensaje de resumen.",
+            exc,
+        )
+
+    # Reintento: añadir un mensaje de usuario pidiendo resumir lo obtenido.
+    # Solo si hay resultados de herramientas en el historial.
+    tiene_resultados = any(
+        m.get("role") == "tool" for m in messages if isinstance(m, dict)
     )
-    return final
+    if tiene_resultados:
+        messages_resumen = list(messages) + [
+            {
+                "role": "user",
+                "content": (
+                    "Resume en español lo que se obtuvo de las herramientas "
+                    "anteriores. Si no hay información suficiente para "
+                    "responder, dilo claramente en una frase."
+                ),
+            }
+        ]
+        try:
+            final = await _ask(
+                chain, session, messages_resumen, preferred_provider, tools=None
+            )
+            logger.info(
+                "Respuesta final (resumen) del modelo (recortada): %s",
+                (getattr(final, "text", "") or "")[:1500],
+            )
+            return final
+        except AIError as exc:
+            logger.warning(
+                "Tool loop: reintento de resumen también falló (%s).", exc
+            )
+
+    # Todo falló: devolver aviso claro, sin inventar nada sobre el tema.
+    logger.error(
+        "Tool loop: no se pudo obtener respuesta final; se devuelve aviso."
+    )
+    return AIResult(
+        text=_AVISO_SIN_RESPUESTA,
+        provider="none",
+        model="none",
+        elapsed_s=0.0,
+        provider_label="Sin proveedor",
+    )

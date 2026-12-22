@@ -28,6 +28,15 @@ _CHUNK_OVERLAP = 300
 # con saltos de línea duros y se parte por frases en lugar de por párrafos.
 _MIN_BLANK_LINES = 3
 
+# Umbral mínimo de score BM25 para aceptar un fragmento como coincidencia.
+# Un score de 0.0 significa que NINGÚN token de la consulta aparece en el
+# fragmento; se rechaza siempre. Ajustar al alza si los datos reales muestran
+# que consultas legítimas puntúan muy bajo (ver script de diagnóstico).
+_MIN_SCORE = 0.0
+
+# Tope de fragmentos devueltos (hits + vecinos) para no explotar el contexto.
+_MAX_FRAGMENTOS_DEVUELTOS = 12
+
 # Estado del índice en memoria.
 _bm25: BM25Okapi | None = None
 _chunks: list[tuple[str, int, str]] = []  # (libro, n_fragmento, texto)
@@ -565,19 +574,25 @@ def _titulo_libro(stem: str) -> str:
 def buscar_libros(consulta: str, k: int = 6) -> tuple[str, list[str]]:
     """Devuelve (texto, ids_principales) para la consulta.
 
-    - `texto`: los k mejores fragmentos + sus vecinos, en formato
-      "[libro #n] texto".
-    - `ids_principales`: los k mejores hits por score (SIN vecinos),
-      ordenados de mayor a menor score, máximo 3, con el título real del
-      libro. Formato: "Título #n".
+    - `k` es el número de COINCIDENCIAS (hits) a buscar, no el número de
+      fragmentos devueltos: cada hit arrastra su fragmento anterior y el
+      siguiente como contexto, así que el texto puede contener hasta
+      `3 * k` fragmentos (con tope `_MAX_FRAGMENTOS_DEVUELTOS`).
+    - `texto`: los hits + sus vecinos, en formato "[libro #n] texto".
+      Vacío ("") si no hay ninguna coincidencia con score > `_MIN_SCORE`.
+    - `ids_principales`: los hits por score (SIN vecinos), ordenados de
+      mayor a menor score, máximo 3, con el título real del libro.
+      Formato: "Título #n". Vacío si no hay coincidencias.
 
     Estrategia:
     1. Si la consulta tiene varios tokens, primero busca fragmentos que
        contengan TODOS los términos (cobertura completa).
     2. Completa con los mejores resultados de BM25 (con boost x3 si el
        fragmento contiene la frase completa de la consulta normalizada).
-    3. Añade el fragmento anterior y el siguiente de cada hit para dar
-       contexto.
+    3. Descarta hits con score <= `_MIN_SCORE` (0.0 = ningún token de la
+       consulta aparece en el fragmento).
+    4. Añade el fragmento anterior y el siguiente de cada hit para dar
+       contexto, con tope `_MAX_FRAGMENTOS_DEVUELTOS`.
 
     Nunca lanza excepciones.
     """
@@ -612,29 +627,44 @@ def buscar_libros(consulta: str, k: int = 6) -> tuple[str, list[str]]:
                 range(len(_chunks)), key=lambda i: scores[i], reverse=True
             )
             for idx in ordenados:
-                if idx not in vistos:
-                    indices.append(idx)
-                    vistos.add(idx)
                 if len(indices) >= k:
                     break
+                if idx in vistos:
+                    continue
+                # Rechazar coincidencias sin relevancia real.
+                if scores[idx] <= _MIN_SCORE:
+                    break
+                indices.append(idx)
+                vistos.add(idx)
 
-        # Principales: los k hits ordenados por score descendente (sin vecinos).
+        # Si no hay ningún hit con score > umbral, devolver vacío.
+        if not indices:
+            logger.info(
+                "buscar_libros consulta=%r k=%d sin coincidencias (umbral=%s)",
+                consulta,
+                k,
+                _MIN_SCORE,
+            )
+            return "", []
+
+        # Principales: los hits ordenados por score descendente (sin vecinos).
         principales = sorted(indices, key=lambda i: scores[i], reverse=True)
         ids_principales: list[str] = []
         for idx in principales[:3]:
             libro, n, _ = _chunks[idx]
             ids_principales.append(f"{_titulo_libro(libro)} #{n}")
 
-        # 3) Añadir vecinos para dar contexto.
-        indices_con_vecinos = _vecinos(indices)
+        # 3) Añadir vecinos para dar contexto, con tope.
+        indices_con_vecinos = _vecinos(indices)[:_MAX_FRAGMENTOS_DEVUELTOS]
 
         ids_devueltos = [
             f"{_chunks[i][0]}#{_chunks[i][1]}" for i in indices_con_vecinos
         ]
         logger.info(
-            "buscar_libros consulta=%r k=%d hits=%d ids=%s principales=%s",
+            "buscar_libros consulta=%r k=%d hits=%d devueltos=%d ids=%s principales=%s",
             consulta,
             k,
+            len(indices),
             len(indices_con_vecinos),
             ", ".join(ids_devueltos),
             ", ".join(ids_principales),

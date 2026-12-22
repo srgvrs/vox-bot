@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from ai.knowledge import biblioteca_activa, buscar_libros
+from ai.knowledge import biblioteca_activa, buscar_libros, listar_libros_info
 from ai.social_feeds import fuentes_sociales
 from ai.web_search import web_search_tool
 
@@ -77,25 +77,55 @@ _TOOL_FUENTES_SOCIALES: dict[str, Any] = {
     },
 }
 
+# Máximo de libros que se listan en la descripción de la herramienta.
+_MAX_LIBROS_EN_DESCRIPCION = 5
+
+
+def _descripcion_buscar_libros() -> str:
+    """Construye la descripción de `buscar_libros` con la lista de libros.
+
+    Lista como máximo `_MAX_LIBROS_EN_DESCRIPCION` libros (título y autor si
+    están en el catálogo) y añade "… y N más" si hay más. Deja claro que la
+    herramienta SOLO sirve para preguntas sobre esos libros.
+    """
+    libros = listar_libros_info()
+    if not libros:
+        return (
+            "Busca pasajes en los libros locales. La biblioteca está vacía "
+            "ahora mismo; no la uses."
+        )
+    mostrados = libros[:_MAX_LIBROS_EN_DESCRIPCION]
+    nombres: list[str] = []
+    for info in mostrados:
+        titulo = info.get("titulo") or info.get("stem") or "(sin título)"
+        autor = info.get("autor") or ""
+        nombres.append(f"{titulo} ({autor})" if autor else titulo)
+    lista = "; ".join(nombres)
+    extra = len(libros) - len(mostrados)
+    if extra > 0:
+        lista += f"; … y {extra} más"
+    return (
+        "Busca pasajes en los libros locales. SOLO úsala para preguntas "
+        "sobre estos libros concretos: "
+        f"{lista}. "
+        "NO la uses para preguntas sobre videojuegos, noticias, personas "
+        "actuales ni temas que no aparezcan en esa lista: para eso usa "
+        "web_search. "
+        "Escribe la consulta en el idioma del libro con palabras clave "
+        "concretas, aunque el usuario pregunte en español. "
+        "IMPORTANTE: si la pregunta involucra a DOS personajes, incluye "
+        "AMBOS nombres en la consulta (p. ej. 'Satan Beelzebub') para que "
+        "la búsqueda encuentre fragmentos donde aparezcan juntos. "
+        "Si la primera búsqueda no da resultados útiles, prueba con "
+        "variantes (sinónimos, nombres alternativos) antes de rendirte."
+    )
+
+
 _TOOL_BUSCAR_LIBROS: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "buscar_libros",
-        "description": (
-            "Busca pasajes en los libros locales (por ejemplo Paradise "
-            "Lost, en inglés). Úsala SIEMPRE que el usuario diga 'en el "
-            "libro' o 'en los libros', o pregunte por personajes, escenas "
-            "o citas de esos libros. Escribe la consulta en el idioma del "
-            "libro (inglés para Paradise Lost) con palabras clave "
-            "concretas, aunque el usuario pregunte en español. "
-            "IMPORTANTE: si la pregunta involucra a DOS personajes "
-            "(p. ej. 'qué le dice Satan a Beelzebub'), incluye AMBOS "
-            "nombres en la consulta (p. ej. 'Satan Beelzebub') para que "
-            "la búsqueda encuentre fragmentos donde aparezcan juntos. "
-            "Si la primera búsqueda no da resultados útiles, prueba con "
-            "variantes (sinónimos, nombres alternativos, palabras clave "
-            "del contexto) antes de rendirte."
-        ),
+        "description": _descripcion_buscar_libros(),
         "parameters": {
             "type": "object",
             "properties": {
@@ -108,7 +138,12 @@ _TOOL_BUSCAR_LIBROS: dict[str, Any] = {
                 },
                 "k": {
                     "type": "integer",
-                    "description": "Número de fragmentos a devolver (por defecto 6)",
+                    "description": (
+                        "Número de coincidencias a buscar (por defecto 6). "
+                        "Cada coincidencia arrastra fragmentos vecinos de "
+                        "contexto, así que el texto devuelto puede tener "
+                        "más de k fragmentos."
+                    ),
                     "default": 6,
                 },
             },
@@ -119,10 +154,22 @@ _TOOL_BUSCAR_LIBROS: dict[str, Any] = {
 
 
 def _tools_para_peticion() -> list[dict[str, Any]]:
-    """Devuelve la lista de herramientas según el estado de la biblioteca."""
+    """Devuelve la lista de herramientas según el estado de la biblioteca.
+
+    La descripción de `buscar_libros` se reconstruye en cada petición para
+    reflejar libros añadidos en caliente (la lista de libros es barata de
+    leer: un `iterdir` sobre data/knowledge/libros/).
+    """
     tools = [_TOOL_WEB_SEARCH, _TOOL_FUENTES_SOCIALES]
     if biblioteca_activa():
-        tools.append(_TOOL_BUSCAR_LIBROS)
+        tool_libros = {
+            "type": "function",
+            "function": {
+                **_TOOL_BUSCAR_LIBROS["function"],
+                "description": _descripcion_buscar_libros(),
+            },
+        }
+        tools.append(tool_libros)
     return tools
 
 
