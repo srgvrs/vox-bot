@@ -47,9 +47,11 @@ from chatbot.prompt import _build_messages
 from chatbot.router import (
     _choose_provider,
     _detect_lang,
+    _detect_provider_override,
     _is_mexico_query,
     _nota_deepseek_off,
     _proveedores_permitidos,
+    _strip_provider_override,
 )
 from chatbot.sources import (
     _collect_fuentes,
@@ -313,11 +315,15 @@ class Chat(commands.Cog):
                     text,
                 )
         chart_prompt = settings.chat_charts_enabled and needs_chart(text)
-        provider = _choose_provider(text)
+        override = _detect_provider_override(text)
+        provider = override or _choose_provider(text)
+        if override:
+            text = _strip_provider_override(text)
         logger.info(
-            "Router (mención) usuario=%s proveedor=%s",
+            "Router (mención) usuario=%s proveedor=%s override=%s",
             message.author.id,
             provider,
+            override,
         )
         messages = _build_messages(text, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []
@@ -590,11 +596,15 @@ class Chat(commands.Cog):
         chart_prompt = settings.chat_charts_enabled and (
             grafica or needs_chart(texto)
         )
-        provider = _choose_provider(texto)
+        override = _detect_provider_override(texto)
+        provider = override or _choose_provider(texto)
+        if override:
+            texto = _strip_provider_override(texto)
         logger.info(
-            "Router (/preguntar) usuario=%s proveedor=%s",
+            "Router (/preguntar) usuario=%s proveedor=%s override=%s",
             interaction.user.id,
             provider,
+            override,
         )
         messages = _build_messages(texto, web_context, chart_prompt)
         fuentes: list[tuple[str, str]] = []

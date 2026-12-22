@@ -48,6 +48,77 @@ def _is_mexico_query(text: str) -> bool:
     return any(m in low for m in markers)
 
 
+# Proveedores que el usuario puede forzar con "utiliza <proveedor>".
+# Se aceptan alias comunes; el valor devuelto es el nombre interno que
+# entiende AIChain (p. ej. "groq_qwen", "groq_openai", "gemini", ...).
+_PROVIDER_ALIASES: dict[str, str] = {
+    "groq": "groq",
+    "groq qwen": "groq_qwen",
+    "groq_qwen": "groq_qwen",
+    "qwen": "groq_qwen",
+    "groq openai": "groq_openai",
+    "groq_openai": "groq_openai",
+    "gpt-oss": "groq_openai",
+    "gemini": "gemini",
+    "openrouter": "openrouter",
+    "deepseek": "deepseek",
+}
+
+# Verbos que introducen el override: "utiliza gemini", "usa deepseek", etc.
+_OVERRIDE_VERBS = ("utiliza", "usa", "usar", "con", "mediante", "via", "vía")
+
+
+def _detect_provider_override(text: str) -> str | None:
+    """Devuelve el proveedor forzado por el usuario, o None.
+
+    Reconoce frases como "utiliza gemini", "usa deepseek", "con groq qwen".
+    El proveedor debe aparecer justo después del verbo (con espacios
+    opcionales). Si el nombre no está en `_PROVIDER_ALIASES`, devuelve None.
+    """
+    low = text.lower()
+    for verb in _OVERRIDE_VERBS:
+        marker = f"{verb} "
+        idx = low.find(marker)
+        if idx == -1:
+            continue
+        rest = low[idx + len(marker):].lstrip()
+        # Probar alias de más largo a más corto para que "groq qwen" gane
+        # sobre "groq".
+        for alias in sorted(_PROVIDER_ALIASES, key=len, reverse=True):
+            if rest.startswith(alias):
+                # Evitar falsos positivos tipo "usa groq" dentro de "usa groqxyz".
+                after = rest[len(alias):len(alias) + 1]
+                if after and after.isalnum():
+                    continue
+                return _PROVIDER_ALIASES[alias]
+    return None
+
+
+def _strip_provider_override(text: str) -> str:
+    """Quita la frase "utiliza <proveedor>" del texto del usuario.
+
+    Se usa para que el prefijo no contamine la pregunta enviada al modelo.
+    Si al quitar el prefijo el texto queda vacío, devuelve el original.
+    """
+    low = text.lower()
+    for verb in _OVERRIDE_VERBS:
+        marker = f"{verb} "
+        idx = low.find(marker)
+        if idx == -1:
+            continue
+        rest = low[idx + len(marker):].lstrip()
+        for alias in sorted(_PROVIDER_ALIASES, key=len, reverse=True):
+            if rest.startswith(alias):
+                after = rest[len(alias):len(alias) + 1]
+                if after and after.isalnum():
+                    continue
+                # Cortar desde el verbo hasta el final del alias.
+                end = idx + len(marker) + (len(low[idx + len(marker):]) - len(rest)) + len(alias)
+                cleaned = (text[:idx] + text[end:]).strip()
+                return cleaned or text
+    return text
+
+
 def _choose_provider(text: str) -> str:
     """Elige el proveedor según la complejidad de la pregunta.
 
