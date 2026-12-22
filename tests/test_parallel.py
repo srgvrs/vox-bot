@@ -1,6 +1,7 @@
 """Tests de la Search API de Parallel con el SDK simulado."""
 from __future__ import annotations
 
+import dataclasses
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,6 +10,7 @@ import pytest
 
 from ai.tools.parallel_tools import execute_parallel_tool
 from ai.web_search.parallel import ParallelError, search_web
+from config import settings as _settings
 
 
 def _fake_search_response():
@@ -36,7 +38,8 @@ async def test_search_web_ok():
         "ai.web_search.parallel.AsyncParallel",
         return_value=fake_client,
     ), patch(
-        "ai.web_search.parallel.settings.parallel_api_key", "test-key"
+        "ai.web_search.parallel.settings",
+        dataclasses.replace(_settings, parallel_api_key="test-key"),
     ):
         results = await search_web(
             "Buscar ejemplos", ["ejemplo a", "ejemplo b"]
@@ -48,14 +51,20 @@ async def test_search_web_ok():
 
 @pytest.mark.asyncio
 async def test_search_web_sin_api_key():
-    with patch("ai.web_search.parallel.settings.parallel_api_key", ""):
+    with patch(
+        "ai.web_search.parallel.settings",
+        dataclasses.replace(_settings, parallel_api_key=""),
+    ):
         with pytest.raises(ParallelError):
             await search_web("obj", ["q"])
 
 
 @pytest.mark.asyncio
 async def test_search_web_sin_queries():
-    with patch("ai.web_search.parallel.settings.parallel_api_key", "k"):
+    with patch(
+        "ai.web_search.parallel.settings",
+        dataclasses.replace(_settings, parallel_api_key="k"),
+    ):
         with pytest.raises(ParallelError):
             await search_web("obj", [])
 
@@ -68,7 +77,8 @@ async def test_execute_parallel_tool_ok():
         "ai.web_search.parallel.AsyncParallel",
         return_value=fake_client,
     ), patch(
-        "ai.web_search.parallel.settings.parallel_api_key", "test-key"
+        "ai.web_search.parallel.settings",
+        dataclasses.replace(_settings, parallel_api_key="test-key"),
     ):
         out = await execute_parallel_tool(
             "parallel_search",
