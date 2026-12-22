@@ -23,7 +23,7 @@ from ai.web_search.detect import (
     needs_web_search,
 )
 from ai.web_search.fetch import fetch_page_text
-from ai.web_search.tool import web_search_tool
+from ai.web_search.tool import _web_search_tool_results, web_search_tool
 
 __all__ = [
     "buscar_web",
