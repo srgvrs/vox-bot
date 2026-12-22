@@ -190,6 +190,21 @@ async def search_results(
     return items
 
 
+def _clean_title(title: str) -> str:
+    """Se queda con la primera línea no vacía del título.
+
+    Algunos resultados traen varios títulos pegados separados por saltos de
+    línea; solo el primero corresponde al enlace.
+    """
+    if not title:
+        return ""
+    for line in title.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
 def _normalize_results(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normaliza los resultados de ddgs a un formato común."""
     items: list[dict[str, Any]] = []
@@ -199,7 +214,7 @@ def _normalize_results(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         items.append(
             {
-                "title": (r.get("title") or "").strip(),
+                "title": _clean_title(r.get("title") or ""),
                 "body": (r.get("body") or r.get("snippet") or "").strip(),
                 "href": href,
                 "source": (r.get("source") or "").strip(),

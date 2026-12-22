@@ -454,11 +454,22 @@ async def _web_search_tool_results(
     return [], False
 
 
+def _clean_title(title: str) -> str:
+    """Se queda con la primera línea no vacía del título."""
+    if not title:
+        return ""
+    for line in title.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
 def _format_web_search_tool(items: list[dict[str, Any]]) -> str:
     """Formatea los resultados como texto compacto para el modelo."""
     lines: list[str] = []
     for i, it in enumerate(items[:_WEB_SEARCH_TOOL_MAX_RESULTS], start=1):
-        title = (it.get("title") or "(sin título)").strip()
+        title = _clean_title(it.get("title") or "") or "(sin título)"
         date = (it.get("date") or "").strip()
         excerpt = (it.get("excerpt") or "").strip()
         snippet = excerpt or (it.get("body") or "").strip()

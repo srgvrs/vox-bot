@@ -55,6 +55,21 @@ async def _serper_post(
     return list(data.get("organic") or [])
 
 
+def _clean_title(title: str) -> str:
+    """Se queda con la primera línea no vacía del título.
+
+    Algunos resultados traen varios títulos pegados separados por saltos de
+    línea; solo el primero corresponde al enlace.
+    """
+    if not title:
+        return ""
+    for line in title.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
 def _normalize_serper_news(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normaliza resultados de Serper /news al formato común."""
     items: list[dict[str, Any]] = []
@@ -64,7 +79,7 @@ def _normalize_serper_news(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         items.append(
             {
-                "title": (r.get("title") or "").strip(),
+                "title": _clean_title(r.get("title") or ""),
                 "body": (r.get("snippet") or "").strip(),
                 "href": link,
                 "source": (r.get("source") or "").strip(),
@@ -83,7 +98,7 @@ def _normalize_serper_search(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         items.append(
             {
-                "title": (r.get("title") or "").strip(),
+                "title": _clean_title(r.get("title") or ""),
                 "body": (r.get("snippet") or "").strip(),
                 "href": link,
                 "source": (r.get("source") or "").strip(),
