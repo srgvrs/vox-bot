@@ -38,7 +38,16 @@ _TOOL_WEB_SEARCH: dict[str, Any] = {
                     "enum": ["d", "w", "m", "y"],
                     "description": (
                         "Antigüedad máxima de los resultados: "
-                        "d=día, w=semana, m=mes (por defecto), y=año"
+                        "d=día, w=semana, m=mes, y=año. "
+                        "Omitir si no se pide algo reciente."
+                    ),
+                },
+                "tipo": {
+                    "type": "string",
+                    "enum": ["noticias", "general"],
+                    "description": (
+                        "Tipo de búsqueda: 'noticias' para actualidad "
+                        "o eventos recientes; 'general' para el resto."
                     ),
                 },
             },
