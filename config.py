@@ -66,6 +66,9 @@ class Settings:
         default_factory=lambda: os.getenv("PARALLEL_API_KEY", ""), repr=False
     )
     parallel_max_queries: int = _int("PARALLEL_MAX_QUERIES", 3)
+    parallel_max_results: int = _int("PARALLEL_MAX_RESULTS", 5)
+    parallel_max_excerpt_chars: int = _int("PARALLEL_MAX_EXCERPT_CHARS", 500)
+    parallel_timeout_s: int = _int("PARALLEL_TIMEOUT_S", 15)
 
     # Video
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
