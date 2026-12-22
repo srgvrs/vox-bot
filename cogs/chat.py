@@ -260,6 +260,9 @@ HANDLERS: dict[str, Callable[..., Awaitable[str]]] = {
     "buscar_libros": _buscar_libros_tool,
 }
 
+# Tope de llamadas a web_search por mensaje del usuario.
+_MAX_WEB_SEARCH_CALLS = 2
+
 # Máximo de fuentes que se añaden al final de la respuesta.
 _MAX_FUENTES = 3
 
@@ -512,6 +515,30 @@ def _collect_fuentes(
                 break
         if url:
             fuentes.append((title or url, url))
+
+
+def _format_urls_usadas(fuentes: list[tuple[str, str]]) -> str:
+    """Construye la sección "**URLs usadas**" con hasta 5 enlaces únicos.
+
+    Se usa cuando el modelo llamó a web_search: garantiza que las URLs
+    consultadas aparezcan al final de la respuesta aunque el modelo no las
+    cite en el texto.
+    """
+    if not fuentes:
+        return ""
+    seen: set[str] = set()
+    lines: list[str] = []
+    for title, url in fuentes:
+        if url in seen:
+            continue
+        seen.add(url)
+        safe_title = title.replace("[", "(").replace("]", ")")
+        lines.append(f"- [{safe_title}](<{url}>)")
+        if len(lines) >= 5:
+            break
+    if not lines:
+        return ""
+    return "\n\n**URLs usadas**\n" + "\n".join(lines)
 
 
 def _format_fragment_ids(ids: list[str]) -> str:
@@ -1235,6 +1262,9 @@ class Chat(commands.Cog):
         tool_names = [t["function"]["name"] for t in tools]
         logger.info("Herramientas enviadas al modelo: %s", ", ".join(tool_names))
 
+        # Contador de llamadas a web_search en este mensaje (máx. 2).
+        web_search_calls = 0
+
         for _round in range(_MAX_TOOL_ROUNDS):
             result = await self._ask(
                 messages, preferred_provider, tools=tools
@@ -1268,6 +1298,13 @@ class Chat(commands.Cog):
                 handler = HANDLERS.get(name)
                 if handler is None:
                     output = f"ERROR: herramienta desconocida {name!r}"
+                elif name == "web_search" and web_search_calls >= _MAX_WEB_SEARCH_CALLS:
+                    # Tope por mensaje: se le dice al modelo que ya no puede
+                    # buscar más y que responda con lo que tenga.
+                    output = (
+                        "ERROR: límite de búsquedas alcanzado para este "
+                        "mensaje; responde con la información ya obtenida."
+                    )
                 else:
                     try:
                         if name == "buscar_libros":
@@ -1279,6 +1316,8 @@ class Chat(commands.Cog):
                                     if fid not in fragment_ids:
                                         fragment_ids.append(fid)
                         else:
+                            if name == "web_search":
+                                web_search_calls += 1
                             output = await handler(**args)
                     except Exception as exc:
                         logger.exception(
@@ -1421,6 +1460,9 @@ class Chat(commands.Cog):
             fuentes_block = _format_fuentes(fuentes)
             if fuentes_block:
                 answer = f"{answer}\n\n{fuentes_block}"
+            urls_block = _format_urls_usadas(fuentes)
+            if urls_block:
+                answer = f"{answer}\n\n{urls_block}"
         if fragment_ids and biblioteca_activa():
             ids_block = _format_fragment_ids(fragment_ids)
             if ids_block:
