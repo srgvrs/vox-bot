@@ -128,3 +128,101 @@ def test_extract_text_respeta_max_chars() -> None:
     html = "<html><body><article><p>" + ("palabra " * 500) + "</p></article></body></html>"
     texto = fetch_mod._extract_text(html, max_chars=100)
     assert len(texto) <= 100
+
+
+_HTML_JSON_AND_CSS_VARS = """
+<html><head><title>Polygon</title>
+<style>:root { --brand-color: #8247f5; --bg: #fff; }</style>
+</head><body><article>
+<h1>Polygon anuncia una actualización</h1>
+<p>La compañía Polygon presentó hoy una nueva versión de su red.</p>
+<script>window.__DATA__ = {"polygon": {"id": 1, "name": "Polygon"}};</script>
+<p>Los usuarios podrán migrar sus fondos durante la próxima semana.</p>
+</article></body></html>
+"""
+
+
+def test_extract_text_descarta_json_y_css_vars() -> None:
+    """El texto extraído no debe contener JSON inline ni CSS custom properties."""
+    texto = fetch_mod._extract_text(_HTML_JSON_AND_CSS_VARS)
+    assert "Polygon anuncia una actualización" in texto
+    for marcador in ("window.__DATA__", '"polygon"', "--brand-color", "--bg"):
+        assert marcador not in texto, f"marcador filtrado: {marcador}"
+
+
+def test_web_search_respaldo_a_serper_si_tavily_falla(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Si Tavily falla, se usa Serper como respaldo."""
+    from ai.web_search import tool as tool_mod
+    from ai.web_search.tavily import TavilyError
+
+    async def fake_tavily(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        raise TavilyError("cuota agotada")
+
+    async def fake_serper_post(
+        url: str, query: str, tbs: str | None, num: int,
+        gl: str = "us", hl: str = "en",
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "title": "Resultado Serper",
+                "link": "https://example.com/serper",
+                "snippet": "Contenido de respaldo con suficiente texto para "
+                "considerarse útil en la prueba.",
+            }
+        ]
+
+    monkeypatch.setattr(tool_mod, "tavily_search", fake_tavily)
+    monkeypatch.setattr(tool_mod, "_serper_post", fake_serper_post)
+    monkeypatch.setattr(
+        tool_mod.settings, "tavily_api_key", "fake-key", raising=False
+    )
+    monkeypatch.setattr(
+        tool_mod.settings, "serper_api_key", "fake-key", raising=False
+    )
+
+    items, aviso = asyncio.run(
+        tool_mod._web_search_tool_results("consulta", None)
+    )
+    assert items
+    assert items[0]["href"] == "https://example.com/serper"
+    assert aviso is False
+
+
+def test_web_search_respaldo_a_serper_si_tavily_vacio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Si Tavily no devuelve contenido útil, se usa Serper."""
+    from ai.web_search import tool as tool_mod
+
+    async def fake_tavily(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_serper_post(
+        url: str, query: str, tbs: str | None, num: int,
+        gl: str = "us", hl: str = "en",
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "title": "Resultado Serper",
+                "link": "https://example.com/serper",
+                "snippet": "Contenido de respaldo con suficiente texto para "
+                "considerarse útil en la prueba.",
+            }
+        ]
+
+    monkeypatch.setattr(tool_mod, "tavily_search", fake_tavily)
+    monkeypatch.setattr(tool_mod, "_serper_post", fake_serper_post)
+    monkeypatch.setattr(
+        tool_mod.settings, "tavily_api_key", "fake-key", raising=False
+    )
+    monkeypatch.setattr(
+        tool_mod.settings, "serper_api_key", "fake-key", raising=False
+    )
+
+    items, _ = asyncio.run(
+        tool_mod._web_search_tool_results("consulta", None)
+    )
+    assert items
+    assert items[0]["href"] == "https://example.com/serper"

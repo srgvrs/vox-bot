@@ -310,6 +310,14 @@ class Settings:
     web_fetch_timeout_s: int = _int("WEB_FETCH_TIMEOUT_S", 8)
     web_fetch_cache_minutes: int = _int("WEB_FETCH_CACHE_MINUTES", 15)
 
+    # Tavily (proveedor principal de búsqueda web)
+    tavily_timeout_s: int = _int("TAVILY_TIMEOUT_S", 8)
+    tavily_max_results: int = _int("TAVILY_MAX_RESULTS", 5)
+    # Tope total para Tavily + Serper + fetch (evita acumulación).
+    web_search_total_timeout_s: int = _int("WEB_SEARCH_TOTAL_TIMEOUT_S", 20)
+    # Límite de caracteres por fuente tras la limpieza de texto.
+    web_clean_max_chars: int = _int("WEB_CLEAN_MAX_CHARS", 1500)
+
 
 settings = Settings()
 

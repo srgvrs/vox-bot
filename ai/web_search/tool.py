@@ -28,6 +28,7 @@ from ai.web_search.serper import (
     _normalize_serper_search,
     _serper_post,
 )
+from ai.web_search.tavily import TavilyError, tavily_search
 from config import settings
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,9 @@ _DEFAULT_TIPO = "general"
 # Máximo de resultados a los que se les hace fetch de la página.
 _FETCH_TOP_N = 2
 _FETCH_MAX_CHARS = 1200
+
+# Umbral mínimo de texto limpio para considerar un resultado "útil".
+_USEFUL_MIN_CHARS = 80
 
 # Dominios de redes sociales: se omiten en el fetch y se ordenan al final.
 _SOCIAL_DOMAINS = (
@@ -252,7 +256,18 @@ async def web_search_tool(
             kwargs["mexico"] = mexico
         if "tipo" in params:
             kwargs["tipo"] = tipo
-        items, aviso = await fn(query, periodo, **kwargs)
+        # Tope total: Tavily + Serper + fetch no deben acumularse sin límite.
+        items, aviso = await asyncio.wait_for(
+            fn(query, periodo, **kwargs),
+            timeout=settings.web_search_total_timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "web_search_tool: timeout total (%ss) para %r",
+            settings.web_search_total_timeout_s,
+            query,
+        )
+        return "ERROR: la búsqueda web tardó demasiado"
     except Exception as exc:  # red de seguridad: nunca propagar
         logger.exception(
             "web_search_tool falló para %r: %s", query, exc
@@ -335,9 +350,14 @@ async def _enrich_and_order(
     ordered = non_social + social
 
     # 3) Fetch de los 2 mejores resultados no sociales, ordenados por
-    # coincidencia con las palabras de la consulta.
+    # coincidencia con las palabras de la consulta. Se omite el fetch si el
+    # proveedor ya entregó contenido (p. ej. Tavily con include_raw_content).
     fetch_targets = [
-        it for it in ordered if it["href"] and not _is_social_url(it["href"])
+        it
+        for it in ordered
+        if it["href"]
+        and not _is_social_url(it["href"])
+        and not (it.get("content") or "").strip()
     ]
     fetch_targets = _rank_by_query(fetch_targets, query)[:_FETCH_TOP_N]
     if fetch_targets:
@@ -353,7 +373,31 @@ async def _enrich_and_order(
         for it, res in zip(fetch_targets, results):
             if isinstance(res, str) and res:
                 it["excerpt"] = res[:_FETCH_MAX_CHARS].strip()
+    # Si el proveedor ya entregó contenido (Tavily), usarlo como excerpt.
+    for it in ordered:
+        if not (it.get("excerpt") or "").strip():
+            content = (it.get("content") or "").strip()
+            if content:
+                it["excerpt"] = content[:_FETCH_MAX_CHARS].strip()
     return ordered
+
+
+def _has_useful_content(items: list[dict[str, Any]]) -> bool:
+    """True si al menos un resultado tiene contenido útil.
+
+    "Útil" = href http(s), texto (content/body) de al menos
+    `_USEFUL_MIN_CHARS` caracteres, y no es imagen ni solo red social.
+    """
+    for it in items:
+        href = (it.get("href") or "").strip()
+        if not href.startswith(("http://", "https://")):
+            continue
+        if _is_image_url(href) or _is_social_url(href):
+            continue
+        text = (it.get("content") or it.get("body") or "").strip()
+        if len(text) >= _USEFUL_MIN_CHARS:
+            return True
+    return False
 
 
 async def _web_search_tool_results(
@@ -369,11 +413,58 @@ async def _web_search_tool_results(
     filtro de fecha (los datos pueden ser antiguos).
 
     Orden de intentos:
-    1. Serper /search (y /news si `tipo == "noticias"`).
-    2. DDG news (si `tipo == "noticias"`).
-    3. DDG text.
+    1. Tavily (proveedor principal).
+    2. Serper /search (y /news si `tipo == "noticias"`).
+    3. DDG news (si `tipo == "noticias"`).
+    4. DDG text.
     """
-    # 1) Serper: siempre /search; además /news si tipo == "noticias".
+    # 1) Tavily: proveedor principal.
+    if settings.tavily_api_key:
+        try:
+            tavily_items = await tavily_search(
+                query,
+                max_results=settings.tavily_max_results,
+                periodo=periodo,
+                tipo=tipo,
+            )
+            tavily_items = [
+                it
+                for it in tavily_items
+                if it.get("href") and not _is_image_url(it["href"])
+            ]
+            if _has_useful_content(tavily_items):
+                logger.info(
+                    "web_search_tool: proveedor=tavily query=%r items=%d",
+                    query,
+                    len(tavily_items),
+                )
+                return tavily_items, False
+            logger.info(
+                "web_search_tool: Tavily sin contenido útil para %r; "
+                "se usa Serper como respaldo",
+                query,
+            )
+        except TavilyError as exc:
+            logger.info(
+                "web_search_tool: Tavily falló para %r (%s); "
+                "se usa Serper como respaldo",
+                query,
+                exc,
+            )
+        except Exception as exc:
+            logger.warning(
+                "web_search_tool: Tavily error inesperado para %r (%s); "
+                "se usa Serper como respaldo",
+                query,
+                exc,
+            )
+    else:
+        logger.info(
+            "web_search_tool: TAVILY_API_KEY no configurada; "
+            "se usa Serper como respaldo"
+        )
+
+    # 2) Serper: siempre /search; además /news si tipo == "noticias".
     if settings.serper_api_key:
         try:
             tbs = f"qdr:{periodo}" if periodo else None
@@ -453,9 +544,9 @@ async def _web_search_tool_results(
             combined = kept
             if combined:
                 logger.info(
-                    "web_search_tool: %d resultados combinados (Serper) para %r",
-                    len(combined),
+                    "web_search_tool: proveedor=serper query=%r items=%d",
                     query,
+                    len(combined),
                 )
                 return combined, False
         except Exception:
@@ -463,7 +554,7 @@ async def _web_search_tool_results(
                 "web_search_tool: Serper falló para %r", query
             )
 
-    # 2) Respaldo: DDG texto (news si tipo == "noticias", si no text).
+    # 3) Respaldo: DDG texto (news si tipo == "noticias", si no text).
     if tipo == "noticias":
         try:
             raw = await asyncio.to_thread(
@@ -471,6 +562,11 @@ async def _web_search_tool_results(
             )
             items = _filter_useful(_normalize_results(raw))
             if items:
+                logger.info(
+                    "web_search_tool: proveedor=ddg.news query=%r items=%d",
+                    query,
+                    len(items),
+                )
                 return items, False
         except Exception:
             logger.exception(
@@ -483,6 +579,11 @@ async def _web_search_tool_results(
         )
         items = _filter_useful(_normalize_results(raw))
         if items:
+            logger.info(
+                "web_search_tool: proveedor=ddg.text query=%r items=%d",
+                query,
+                len(items),
+            )
             return items, False
     except Exception:
         logger.exception(
