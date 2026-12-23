@@ -257,7 +257,7 @@ class Settings:
         default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""), repr=False
     )
     openrouter_model: str = os.getenv(
-        "OPENROUTER_MODEL", "meta-llama/llama-3.1-8b-instruct:free"
+        "OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free"
     )
 
     deepseek_base_url: str = os.getenv(
