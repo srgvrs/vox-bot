@@ -34,6 +34,7 @@ COGS = [
     "cogs.chat",
     "cogs.ficha",
     "cogs.equipo",
+    "cogs.modelo",
 ]
 
 _SHUTDOWN_TIMEOUT_SECONDS = 30

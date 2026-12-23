@@ -49,6 +49,18 @@ def deepseek_activo() -> bool:
     return bool(estado.leer("deepseek", True))
 
 
+def openrouter_model_override() -> str | None:
+    """Modelo de OpenRouter elegido con /modelo, o None si no hay override.
+
+    Se lee de estado.json en cada construcción de la cadena, así que un
+    cambio con /modelo aplica sin reiniciar el bot.
+    """
+    value = estado.leer("openrouter_model", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def set_deepseek(valor: bool) -> None:
     """Activa o desactiva DeepSeek y persiste el estado."""
     estado.guardar("deepseek", bool(valor))
@@ -385,8 +397,9 @@ class AIChain:
                 result.cost_usd,
             )
             logger.info(
-                "IA: respondió %s en %.2fs",
+                "IA: respondió %s (modelo=%s) en %.2fs",
                 effective_entry.label,
+                effective_entry.model,
                 result.elapsed_s,
             )
             return result
@@ -725,7 +738,7 @@ def _build_entries() -> list[AIEntry]:
             env_var = "OPENROUTER_API_KEY"
             api_key = settings.openrouter_api_key
             base_url = settings.openrouter_base_url
-            model = settings.openrouter_model
+            model = openrouter_model_override() or settings.openrouter_model
         elif provider == "deepseek":
             env_var = "DEEPSEEK_API_KEY"
             api_key = settings.deepseek_api_key
