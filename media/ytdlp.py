@@ -64,10 +64,6 @@ async def _extract_info_cli(url: str, work_dir: Path) -> dict:
         ) from exc
     if not isinstance(info, dict):
         raise VideoUnavailableError("No se pudo leer la información del video.")
-    try:
-        info_path.write_text(raw, encoding="utf-8")
-    except OSError as exc:
-        logger.debug("No se pudo guardar info.json: %s", exc)
     return info
 
 
