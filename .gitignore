@@ -14,7 +14,7 @@ data/index/
 data/estado.json
 .aider*
 !.aider.conf.yml
-
+.pytest_cache/ 
 # Código de terceros: no se versiona (revisa su licencia antes de copiar)
 referencias/
 .cecli*
