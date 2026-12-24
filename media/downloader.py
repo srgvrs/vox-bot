@@ -100,6 +100,26 @@ def _notify(
         logger.debug("No se pudo programar el estado: %s", text)
 
 
+def _announce(
+    loop: asyncio.AbstractEventLoop | None,
+    on_status: Callable[[str], Awaitable[None]] | None,
+    on_progress: ProgressCallback | None,
+    height: int,
+) -> None:
+    """Avisa por estado y progreso que empieza la descarga a `height`."""
+    _notify(loop, on_status, f"Descargando video ({height}p)...")
+    _emit_progress(on_progress, "formato", f"Formato elegido: {height}p")
+    _emit_progress(on_progress, "descargando", f"Descargando video ({height}p)")
+
+
+async def _ensure_duration(path: Path, duration: float | None) -> float | None:
+    """Mide la duración con ffprobe si aún no se conoce."""
+    if duration is not None:
+        return duration
+    probed = await _probe_duration(path)
+    return probed if probed is not None else duration
+
+
 async def _download_sync(
     url: str,
     out_path: Path,
@@ -170,9 +190,10 @@ async def _download_sync(
         is_long_instagram,
     )
 
+    limit_bytes = max_bytes or (settings.upload_limit_mb * 1024 * 1024)
     # Instagram reel largo: flujo dedicado (lado corto <= 480).
     if is_long_instagram:
-        picked_ig = _pick_instagram_short_side(info, duration, max_bytes or 0)
+        picked_ig = _pick_instagram_short_side(info, duration, limit_bytes)
         if picked_ig is not None:
             video_fmt, audio_fmt, short_side, est_size = picked_ig
             logger.info(
@@ -180,7 +201,7 @@ async def _download_sync(
                 "(límite adjunto %d bytes)",
                 short_side,
                 est_size,
-                max_bytes or 0,
+                limit_bytes,
             )
             if audio_fmt is not None:
                 fmt = f"{video_fmt['format_id']}+{audio_fmt['format_id']}"
@@ -194,18 +215,13 @@ async def _download_sync(
                 height,
             )
             fmt = _build_short_side_format(height)
-        _notify(loop, on_status, f"Descargando video ({height}p)...")
-        _emit_progress(on_progress, "formato", f"Formato elegido: {height}p")
-        _emit_progress(on_progress, "descargando", f"Descargando video ({height}p)")
+        _announce(loop, on_status, on_progress, height)
         final_path = await _download_with_format(
             url, out_path, fmt, on_progress=on_progress
         )
         if final_path is None:
             raise VideoUnavailableError("No se pudo descargar el video.")
-        if duration is None:
-            probed = await _probe_duration(final_path)
-            if probed is not None:
-                duration = probed
+        duration = await _ensure_duration(final_path, duration)
         logger.info(
             "Tamaño real final: %d bytes (lado corto %dp, dominio=%s, duración=%s)",
             final_path.stat().st_size,
@@ -226,13 +242,14 @@ async def _download_sync(
         )
 
     # Escalones de formato: elegir ANTES de descargar.
-    limit_bytes = max_bytes or (settings.upload_limit_mb * 1024 * 1024)
     candidates = _build_candidates(info, duration, limit_bytes)
 
     chosen: _Candidate | None = None
-    for cand in candidates:
+    chosen_idx = 0
+    for idx, cand in enumerate(candidates):
         if cand.est_size <= limit_bytes:
             chosen = cand
+            chosen_idx = idx
             logger.info(
                 "Candidato elegido: %s (estimado %.1f MB <= LIM %.1f MB)",
                 cand.label,
@@ -249,15 +266,8 @@ async def _download_sync(
 
     # Descargar el elegido; si el tamaño real excede LIM, probar el siguiente.
     if chosen is not None:
-        idx = candidates.index(chosen)
-        for cand in candidates[idx:]:
-            _notify(loop, on_status, f"Descargando video ({cand.height}p)...")
-            _emit_progress(
-                on_progress, "formato", f"Formato elegido: {cand.height}p"
-            )
-            _emit_progress(
-                on_progress, "descargando", f"Descargando video ({cand.height}p)"
-            )
+        for cand in candidates[chosen_idx:]:
+            _announce(loop, on_status, on_progress, cand.height)
             final_path = await _download_with_format(
                 url,
                 out_path,
@@ -286,10 +296,7 @@ async def _download_sync(
                 real / (1024 * 1024),
                 limit_bytes / (1024 * 1024),
             )
-            if duration is None:
-                probed = await _probe_duration(final_path)
-                if probed is not None:
-                    duration = probed
+            duration = await _ensure_duration(final_path, duration)
             return (
                 final_path,
                 title,
@@ -341,13 +348,7 @@ async def _download_sync(
             )
 
     if can_recompress and smallest is not None:
-        _notify(loop, on_status, f"Descargando video ({smallest.height}p)...")
-        _emit_progress(
-            on_progress, "formato", f"Formato elegido: {smallest.height}p"
-        )
-        _emit_progress(
-            on_progress, "descargando", f"Descargando video ({smallest.height}p)"
-        )
+        _announce(loop, on_status, on_progress, smallest.height)
         final_path = await _download_with_format(
             url,
             out_path,
@@ -357,10 +358,7 @@ async def _download_sync(
         )
         if final_path is None:
             raise VideoUnavailableError("No se pudo descargar el video.")
-        if duration is None:
-            probed = await _probe_duration(final_path)
-            if probed is not None:
-                duration = probed
+        duration = await _ensure_duration(final_path, duration)
         logger.info(
             "Descarga para recompresión OK: %s, real %.1f MB",
             smallest.label,
@@ -384,21 +382,14 @@ async def _download_sync(
         "Ningún candidato cabe y no se recompone; se descarga a %dp para host externo",
         host_height,
     )
-    _notify(loop, on_status, f"Descargando video ({host_height}p)...")
-    _emit_progress(on_progress, "formato", f"Formato elegido: {host_height}p")
-    _emit_progress(
-        on_progress, "descargando", f"Descargando video ({host_height}p)"
-    )
+    _announce(loop, on_status, on_progress, host_height)
     fmt = _build_format(host_height)
     final_path = await _download_with_format(
         url, out_path, fmt, on_progress=on_progress
     )
     if final_path is None:
         raise VideoUnavailableError("No se pudo descargar el video.")
-    if duration is None:
-        probed = await _probe_duration(final_path)
-        if probed is not None:
-            duration = probed
+    duration = await _ensure_duration(final_path, duration)
     logger.info(
         "Descarga para host OK: %dp, real %.1f MB",
         host_height,
@@ -477,7 +468,7 @@ async def _download_video_base(
 
     Si `info` se pasa, se reutiliza (evita repetir `yt-dlp -J`).
     """
-    if not _is_safe_url(url):
+    if not await asyncio.to_thread(_is_safe_url, url):
         raise VideoUnavailableError("La URL no es válida o apunta a un host no permitido.")
 
     logger.info("Solicitud /video para dominio: %s", urlparse(url).hostname)
@@ -527,5 +518,3 @@ async def _download_video_base(
         video_id=video_id,
         mode=mode,
     )
-
-

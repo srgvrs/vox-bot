@@ -28,16 +28,14 @@ _EXTRACT_TIMEOUT_S = 60
 async def _extract_info_cli(url: str, work_dir: Path) -> dict:
     """Extrae la info con `yt-dlp -J --no-playlist` (CLI, matable).
 
-    Guarda el JSON en work_dir/info.json y devuelve el dict.
+    Devuelve el dict parseado desde stdout (no escribe info.json en disco).
+    work_dir se conserva por compatibilidad de firma.
     """
-    info_path = work_dir / "info.json"
     args = [
         "-J",
         "--no-playlist",
         "--no-warnings",
         "--skip-download",
-        "-o",
-        str(info_path),
         url,
     ]
     try:
@@ -141,6 +139,16 @@ def _emit_progress(
         logger.debug("on_progress falló (event=%s)", event)
 
 
+def _cleanup_partials(out_path: Path) -> None:
+    """Borra restos de una descarga fallida con el prefijo único de out_path."""
+    for leftover in out_path.parent.glob(f"{out_path.name}.*"):
+        try:
+            if leftover.is_file():
+                leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 async def _download_with_format(
     url: str,
     out_path: Path,
@@ -157,10 +165,7 @@ async def _download_with_format(
         "mp4",
         "--no-playlist",
         "--no-warnings",
-        "--concurrent-fragments",
-        "8",
-        "--newline",
-        "--progress",
+        "--no-progress",
         "-o",
         str(out_path.with_suffix(".%(ext)s")),
     ]
@@ -173,6 +178,7 @@ async def _download_with_format(
     try:
         result = await run_ytdlp(args, timeout=None)
     except ProcError as exc:
+        _cleanup_partials(out_path)
         raise VideoNetworkError(
             "Fallo de red al descargar el video."
         ) from exc
@@ -182,14 +188,23 @@ async def _download_with_format(
             logger.info(
                 "Descarga abortada por --max-filesize (%d bytes)", max_filesize or 0
             )
+            _cleanup_partials(out_path)
             return None
+        _cleanup_partials(out_path)
         raise _map_ytdlp_error(
             yt_dlp.utils.DownloadError(result.stderr or "yt-dlp falló"), url
         )
 
-    candidates = list(out_path.parent.glob(f"{out_path.stem}.*"))
+    candidates = [
+        p
+        for p in out_path.parent.glob(f"{out_path.name}.*")
+        if p.is_file()
+        and not p.suffix.lower().startswith(".part")
+        and p.suffix.lower() != ".ytdl"
+    ]
     if not candidates:
         return None
+    candidates.sort(key=lambda p: p.stat().st_size, reverse=True)
     _emit_progress(on_progress, "descargado", "Video descargado")
     return candidates[0]
 

@@ -4,6 +4,7 @@ import logging
 import ssl
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import aiohttp
@@ -14,6 +15,7 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 
+@lru_cache(maxsize=1)
 def _build_ssl_context() -> ssl.SSLContext:
     """Contexto SSL basado en certifi (evita errores de certificado en Windows)."""
     return ssl.create_default_context(cafile=certifi.where())
@@ -58,17 +60,18 @@ class LitterboxProvider(StorageProvider):
         form = aiohttp.FormData()
         form.add_field("reqtype", "fileupload")
         form.add_field("time", settings.litterbox_expiry)
-        form.add_field(
-            "fileToUpload",
-            path.open("rb"),
-            filename=path.name,
-            content_type="application/octet-stream",
-        )
-        async with session.post(self._API, data=form) as resp:
-            text = (await resp.text()).strip()
-            if resp.status != 200 or not text.startswith("http"):
-                raise StorageError(f"Litterbox respondió {resp.status}.")
-            return text
+        with path.open("rb") as fh:
+            form.add_field(
+                "fileToUpload",
+                fh,
+                filename=path.name,
+                content_type="application/octet-stream",
+            )
+            async with session.post(self._API, data=form) as resp:
+                text = (await resp.text()).strip()
+                if resp.status != 200 or not text.startswith("http"):
+                    raise StorageError(f"Litterbox respondió {resp.status}.")
+                return text
 
 
 class TmpfilesProvider(StorageProvider):
@@ -197,16 +200,17 @@ class GoFileProvider(StorageProvider):
 
     async def upload(self, session: aiohttp.ClientSession, path: Path) -> str:
         form = aiohttp.FormData()
-        form.add_field(
-            "file",
-            path.open("rb"),
-            filename=path.name,
-            content_type="application/octet-stream",
-        )
-        async with session.post(self._API, data=form) as resp:
-            data = await resp.json()
-            if resp.status != 200 or data.get("status") != "ok":
-                raise StorageError(f"GoFile respondió {resp.status}.")
+        with path.open("rb") as fh:
+            form.add_field(
+                "file",
+                fh,
+                filename=path.name,
+                content_type="application/octet-stream",
+            )
+            async with session.post(self._API, data=form) as resp:
+                data = await resp.json()
+                if resp.status != 200 or data.get("status") != "ok":
+                    raise StorageError(f"GoFile respondió {resp.status}.")
         return data["data"]["downloadPage"]
 
 
@@ -273,6 +277,7 @@ class StorageChain:
         total = 30 + int(6 * size_mb)
         timeout = aiohttp.ClientTimeout(total=total, sock_connect=15)
         connector = aiohttp.TCPConnector(ssl=_build_ssl_context())
+        attempts = max(1, settings.storage_max_retries)
         async with aiohttp.ClientSession(
             timeout=timeout, connector=connector
         ) as session:
@@ -293,8 +298,7 @@ class StorageChain:
                     errors.append(f"{provider.name}: circuit breaker abierto")
                     continue
 
-                # Máximo 1 reintento (2 intentos totales).
-                for attempt in range(2):
+                for attempt in range(attempts):
                     start = time.perf_counter()
                     logger.info(
                         "Intentando %s con archivo de %.1f MB (intento %d)",
@@ -302,8 +306,33 @@ class StorageChain:
                         size_mb,
                         attempt + 1,
                     )
+                    retryable = True
+                    detail = ""
                     try:
                         url = await provider.upload(session, path)
+                    except aiohttp.ClientConnectorCertificateError as exc:
+                        reason = "error de certificado SSL"
+                        retryable = False
+                        detail = str(exc)
+                    except asyncio.TimeoutError:
+                        reason = "timeout"
+                    except aiohttp.ClientResponseError as exc:
+                        reason = f"HTTP {exc.status}"
+                        retryable = exc.status >= 500
+                        detail = f"status {exc.status}"
+                    except aiohttp.ClientError as exc:
+                        reason = type(exc).__name__
+                        retryable = False
+                        detail = reason
+                    except StorageError as exc:
+                        reason = str(exc)
+                        retryable = False
+                        detail = reason
+                    except Exception as exc:
+                        reason = type(exc).__name__
+                        retryable = False
+                        detail = reason
+                    else:
                         elapsed = time.perf_counter() - start
                         self._record_success(provider.name)
                         logger.info(
@@ -319,95 +348,21 @@ class StorageChain:
                             provider=provider.name,
                             expiry_hours=provider.expiry_hours,
                         )
-                    except aiohttp.ClientConnectorCertificateError as exc:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, "
-                            "error de certificado SSL: %s",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                            exc,
-                        )
-                        errors.append(f"{provider.name}: error de certificado SSL")
-                        logger.info(
-                            "Resultado %s: error de certificado SSL", provider.name
-                        )
-                        break
-                    except asyncio.TimeoutError:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, timeout",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                        )
-                        errors.append(f"{provider.name}: timeout")
-                        logger.info("Resultado %s: timeout", provider.name)
-                    except aiohttp.ClientResponseError as exc:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, "
-                            "status %d",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                            exc.status,
-                        )
-                        errors.append(f"{provider.name}: HTTP {exc.status}")
-                        logger.info(
-                            "Resultado %s: HTTP %d", provider.name, exc.status
-                        )
-                        if exc.status < 500:
-                            break
-                    except aiohttp.ClientError as exc:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, %s",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                            type(exc).__name__,
-                        )
-                        errors.append(f"{provider.name}: {type(exc).__name__}")
-                        logger.info(
-                            "Resultado %s: %s", provider.name, type(exc).__name__
-                        )
-                        break
-                    except StorageError as exc:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, %s",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                            exc,
-                        )
-                        errors.append(f"{provider.name}: {exc}")
-                        logger.info("Resultado %s: %s", provider.name, exc)
-                        break
-                    except Exception as exc:
-                        elapsed = time.perf_counter() - start
-                        logger.warning(
-                            "Subida a %s falló: intento %d, %.2f MB, %.2f s, %s",
-                            provider.name,
-                            attempt + 1,
-                            size_mb,
-                            elapsed,
-                            type(exc).__name__,
-                        )
-                        errors.append(f"{provider.name}: {type(exc).__name__}")
-                        logger.info(
-                            "Resultado %s: %s", provider.name, type(exc).__name__
-                        )
-                        break
 
-                    if attempt == 0:
+                    elapsed = time.perf_counter() - start
+                    logger.warning(
+                        "Subida a %s falló: intento %d, %.2f MB, %.2f s, %s",
+                        provider.name,
+                        attempt + 1,
+                        size_mb,
+                        elapsed,
+                        detail or reason,
+                    )
+                    errors.append(f"{provider.name}: {reason}")
+                    logger.info("Resultado %s: %s", provider.name, reason)
+                    if not retryable:
+                        break
+                    if attempt < attempts - 1:
                         await asyncio.sleep(1)
 
                 self._record_failure(provider.name)

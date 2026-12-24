@@ -86,7 +86,7 @@ async def _recompress_sync(
     use_qsv = force_encoder is None and await _should_use_qsv()
     margin = 0.80 if use_qsv else 0.90
 
-    audio_kbps = 64
+    audio_kbps = _RECOMPRESS_AUDIO_KBPS
     if force_video_kbps is not None:
         video_kbps = max(int(force_video_kbps), 50)
         total_kbps = video_kbps + audio_kbps
@@ -253,10 +253,13 @@ async def recompress_video(
             real_size,
             target_bytes,
         )
+        # El reintento escribe a un archivo aparte para no perder el intento 1
+        # si ffmpeg falla o excede el timeout.
+        retry_dst = dst.with_name(f"{dst.stem}_r2.mp4")
         try:
             await _recompress_sync(
                 result.path,
-                dst,
+                retry_dst,
                 target_bytes,
                 result.duration,
                 original_height,
@@ -265,8 +268,11 @@ async def recompress_video(
             )
         except RecompressError as exc:
             logger.warning("Reintento de recompresión falló: %s", exc)
+            retry_dst.unlink(missing_ok=True)
         else:
-            if dst.exists():
+            if retry_dst.exists() and retry_dst.stat().st_size > 0:
+                dst.unlink(missing_ok=True)
+                retry_dst.replace(dst)
                 real_size = dst.stat().st_size
                 logger.info(
                     "Recompresión intento 2: estimado<=%d bytes, real=%d bytes "
@@ -275,6 +281,8 @@ async def recompress_video(
                     real_size,
                     new_kbps,
                 )
+            else:
+                retry_dst.unlink(missing_ok=True)
 
     logger.info("Recompresión completada en %.2f s", time.perf_counter() - start)
 
@@ -291,7 +299,7 @@ async def recompress_video(
         title=result.title,
         recompressed=True,
         duration=result.duration,
-        size=dst.stat().st_size,
+        size=final_size,
         height=result.height,
         thumbnail=result.thumbnail,
         extractor=result.extractor,

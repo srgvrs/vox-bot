@@ -34,26 +34,22 @@ def _build_format(height: int | None = None) -> str:
 
 def _build_short_side_format(short_side: int) -> str:
     """Formato limitado por el lado corto (para verticales de Instagram)."""
-    return (
-        f"bv*[height<={short_side}][vcodec^=avc1]+ba[acodec^=mp4a]"
-        f"/bv*[height<={short_side}]+ba"
-        f"/b[height<={short_side}]"
-        f"/bv*+ba"
-        f"/b"
-    )
+    return _build_format(short_side)
 
 
 def _estimate_size(fmt: dict, duration: float | None) -> int | None:
-    """Estima el tamaño de un formato en bytes (filesize, approx o tbr*duración)."""
+    """Estima el tamaño de un formato en bytes (filesize, approx o bitrate*duración)."""
     size = fmt.get("filesize")
     if isinstance(size, (int, float)) and size > 0:
         return int(size)
     approx = fmt.get("filesize_approx")
     if isinstance(approx, (int, float)) and approx > 0:
         return int(approx)
-    tbr = fmt.get("tbr")
-    if isinstance(tbr, (int, float)) and tbr > 0 and duration and duration > 0:
-        return int(tbr * duration * 125)
+    if duration and duration > 0:
+        for key in ("tbr", "abr"):
+            rate = fmt.get(key)
+            if isinstance(rate, (int, float)) and rate > 0:
+                return int(rate * duration * 125)
     return None
 
 
@@ -240,13 +236,13 @@ def _pick_video_audio(
       el de menor lado corto.
     - Devuelve None si no hay formatos de video utilizables.
     """
-    videos = [
-        f
-        for f in formats
-        if f.get("vcodec") not in (None, "none")
-        and _short_side(f) is not None
-        and _short_side(f) <= max_short_side
-    ]
+    videos: list[tuple[dict, int]] = []
+    for f in formats:
+        if f.get("vcodec") in (None, "none"):
+            continue
+        side = _short_side(f)
+        if side is not None and side <= max_short_side:
+            videos.append((f, side))
     if not videos:
         return None
     audios = [
@@ -267,30 +263,33 @@ def _pick_video_audio(
     audio = min(audio_candidates, key=_audio_size) if audio_candidates else None
     audio_size = _audio_size(audio) if audio else 0
 
-    def _video_key(f: dict) -> tuple[int, int]:
+    def _video_key(item: tuple[dict, int]) -> tuple[int, int]:
+        f, side = item
         is_avc = 1 if str(f.get("vcodec", "")).startswith("avc1") else 0
-        return (is_avc if prefer_avc else 0, _short_side(f) or 0)
+        return (is_avc if prefer_avc else 0, side)
 
     videos_sorted = sorted(videos, key=_video_key, reverse=True)
 
     chosen: dict | None = None
+    chosen_side = 0
     chosen_size = 0
-    for f in videos_sorted:
+    for f, side in videos_sorted:
         v_size = _estimate_size(f, duration)
         if v_size is None:
             continue
-        total = int((v_size + audio_size) * 1.05)
+        total = int((v_size + audio_size) * _SIZE_MARGIN)
         if total <= max_bytes:
             chosen = f
+            chosen_side = side
             chosen_size = total
             break
 
     if chosen is None:
-        chosen = min(videos, key=lambda f: _short_side(f) or 0)
+        chosen, chosen_side = min(videos, key=lambda item: item[1])
         v_size = _estimate_size(chosen, duration) or 0
-        chosen_size = int((v_size + audio_size) * 1.05)
+        chosen_size = int((v_size + audio_size) * _SIZE_MARGIN)
 
-    return chosen, audio, _short_side(chosen) or 0, chosen_size
+    return chosen, audio, chosen_side or 0, chosen_size
 
 
 def _pick_host_formats(

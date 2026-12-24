@@ -6,13 +6,14 @@
 - Nunca recodifica: el archivo se entrega tal cual.
 """
 import logging
-from collections.abc import Callable
 from pathlib import Path
 
 import yt_dlp
 
 from config import settings
-from media.downloader import _estimate_size
+from media.formats import _estimate_size
+from media.types import ProgressCallback
+from media.ytdlp import _emit_progress, _map_ytdlp_error as _shared_map_error
 from services.proc import ProcError, ProcTimeout, run_ytdlp
 
 logger = logging.getLogger(__name__)
@@ -26,8 +27,6 @@ _LARGO_FALLBACK_SELECTOR = (
 # Timeout de la descarga en modo largo (segundos).
 _LARGO_DOWNLOAD_TIMEOUT_S = 1800
 
-# Callback de progreso: recibe un evento corto y el texto de estado.
-ProgressCallback = Callable[[str, str], None]
 
 
 class ModoLargoError(Exception):
@@ -165,17 +164,6 @@ def elegir_formato_largo(
     return selector, mb
 
 
-def _emit_progress(
-    on_progress: ProgressCallback | None, event: str, text: str
-) -> None:
-    """Invoca el callback de progreso (síncrono, tolerante a fallos)."""
-    if on_progress is None:
-        return
-    try:
-        on_progress(event, text)
-    except Exception:
-        logger.debug("on_progress falló (event=%s)", event)
-
 
 async def descargar_largo(
     url: str,
@@ -210,8 +198,7 @@ async def descargar_largo(
         "mp4",
         "--no-playlist",
         "--no-warnings",
-        "--newline",
-        "--progress",
+        "--no-progress",
         "--max-filesize",
         str(max_bytes),
         "-o",
@@ -240,11 +227,17 @@ async def descargar_largo(
             _map_ytdlp_error(yt_dlp.utils.DownloadError(result.stderr or "yt-dlp falló"))
         )
 
-    candidates = list(carpeta.glob("largo.*"))
+    candidates = [
+        p
+        for p in carpeta.glob("largo.*")
+        if p.is_file()
+        and not p.suffix.lower().startswith(".part")
+        and p.suffix.lower() != ".ytdl"
+    ]
     if not candidates:
         raise ModoLargoError("No se pudo descargar el video en modo largo.")
 
-    final_path = candidates[0]
+    final_path = max(candidates, key=lambda p: p.stat().st_size)
     _emit_progress(on_progress, "descargado", "Video descargado")
     logger.info(
         "Modo largo OK: %s (%.1f MB)",
@@ -256,30 +249,4 @@ async def descargar_largo(
 
 def _map_ytdlp_error(exc: yt_dlp.utils.DownloadError) -> str:
     """Traduce un DownloadError de yt-dlp a un mensaje claro en español."""
-    msg = str(exc).lower()
-    if "timed out" in msg or "timeout" in msg:
-        return "El origen del video tardó demasiado en responder; intenta de nuevo."
-    if "403" in msg or "forbidden" in msg or "blocked" in msg or "captcha" in msg:
-        return "El sitio bloqueó la descarga; intenta más tarde."
-    if (
-        "login" in msg
-        or "log in" in msg
-        or "sign in" in msg
-        or "cookies" in msg
-        or "rate-limit" in msg
-        or "rate limit" in msg
-        or "sensitive" in msg
-        or "age-restricted" in msg
-    ):
-        return "Requiere iniciar sesión; no se puede descargar."
-    if "requested format is not available" in msg:
-        return "El formato del video no está disponible; intenta de nuevo."
-    if "private" in msg or "unavailable" in msg or "not available" in msg:
-        return "El video es privado o no está disponible."
-    if "region" in msg or "country" in msg or "geo" in msg:
-        return "El video está restringido en esta región."
-    if "unsupported url" in msg or "no suitable" in msg:
-        return "La URL no es soportada."
-    if "connection" in msg or "network" in msg or "temporary failure" in msg:
-        return "Fallo de red al contactar con el origen del video."
-    return "No se pudo descargar el video."
+    return str(_shared_map_error(exc))
