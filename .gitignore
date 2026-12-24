@@ -1,5 +1,6 @@
 .env
 ! env.example 
+cookies.txt
 .venv/
 __pycache__/
 *.pyc
