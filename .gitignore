@@ -17,3 +17,4 @@ data/estado.json
 
 # Código de terceros: no se versiona (revisa su licencia antes de copiar)
 referencias/
+.cecli*
