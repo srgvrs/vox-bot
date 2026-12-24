@@ -63,6 +63,7 @@ from chatbot.sources import (
     _format_fragment_ids,
     _format_fuentes,
     _format_search_fallback,
+    _pide_fuentes,
     guardar_fuentes,
     obtener_fuentes,
 )
