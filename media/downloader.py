@@ -272,7 +272,6 @@ async def _download_sync(
                 url,
                 out_path,
                 cand.format_spec,
-                max_filesize=limit_bytes,
                 on_progress=on_progress,
             )
             if final_path is None:
