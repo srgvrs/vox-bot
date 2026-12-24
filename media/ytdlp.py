@@ -34,6 +34,19 @@ def _js_runtime_args() -> list[str]:
     return ["--js-runtimes", runtimes]
 
 
+def _cookies_args() -> list[str]:
+    """Argumentos --cookies si hay un cookies.txt configurado y existe."""
+    path = (settings.ytdlp_cookies_file or "").strip()
+    if not path:
+        return []
+    if not Path(path).is_file():
+        logger.warning(
+            "YTDLP_COOKIES_FILE=%r no existe; se ignora.", path
+        )
+        return []
+    return ["--cookies", path]
+
+
 async def _extract_info_cli(url: str, work_dir: Path) -> dict:
     """Extrae la info con `yt-dlp -J --no-playlist` (CLI, matable).
 
@@ -46,6 +59,7 @@ async def _extract_info_cli(url: str, work_dir: Path) -> dict:
         "--no-warnings",
         "--skip-download",
         *_js_runtime_args(),
+        *_cookies_args(),
         url,
     ]
     try:
@@ -173,6 +187,7 @@ async def _download_with_format(
         "--no-warnings",
         "--no-progress",
         *_js_runtime_args(),
+        *_cookies_args(),
         "-o",
         str(out_path.with_suffix(".%(ext)s")),
     ]
@@ -235,6 +250,12 @@ def _map_ytdlp_error(
     if is_youtube and (
         "not a bot" in msg or "429" in msg or "too many requests" in msg
     ):
+        if not (settings.ytdlp_cookies_file or "").strip():
+            return VideoLoginRequiredError(
+                "YouTube bloqueó la descarga (verificación anti-bot). "
+                "Configura YTDLP_COOKIES_FILE con un cookies.txt para "
+                "evitarlo en servidores."
+            )
         return VideoLoginRequiredError(
             "YouTube bloqueó la descarga (verificación anti-bot o límite de "
             "peticiones); intenta de nuevo más tarde."

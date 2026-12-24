@@ -77,6 +77,10 @@ class Settings:
     # Runtimes JS para yt-dlp (--js-runtimes). Vacío = default de yt-dlp.
     # Ej.: "node" o "node,deno". Evita el solver deno roto en YouTube.
     ytdlp_js_runtimes: str = os.getenv("YTDLP_JS_RUNTIMES", "node").strip()
+    # Ruta a un cookies.txt (formato Netscape) para yt-dlp. Necesario en
+    # servidores con IP de datacenter: YouTube exige "no soy un bot".
+    # Vacío = sin cookies.
+    ytdlp_cookies_file: str = os.getenv("YTDLP_COOKIES_FILE", "").strip()
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
     host_video_height: int = _int("HOST_VIDEO_HEIGHT", 480)
     host_max_mb: int = _int("HOST_MAX_MB", 35)
