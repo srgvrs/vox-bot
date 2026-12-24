@@ -242,8 +242,16 @@ class InteractionResponder:
                 )
                 try:
                     await self.interaction.delete_original_response()
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                    logger.debug("No se pudo borrar el mensaje de progreso: %s", exc)
+                except discord.NotFound:
+                    pass
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    logger.warning(
+                        "No se pudo borrar el mensaje de progreso tras publicar "
+                        "el resultado (usuario=%s): %s. El mensaje de progreso "
+                        "quedará visible; revisa el permiso 'Administrar mensajes'.",
+                        self.interaction.user.id,
+                        exc,
+                    )
                 return
             except (discord.Forbidden, discord.HTTPException) as exc:
                 logger.warning("channel.send falló (%s); se usa edición de respaldo", exc)
@@ -271,9 +279,15 @@ class InteractionResponder:
                 logger.info("Resultado /video publicado como mensaje nuevo")
                 try:
                     await self.interaction.delete_original_response()
-                except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
-                    logger.debug(
-                        "No se pudo borrar el mensaje de progreso: %s", exc
+                except discord.NotFound:
+                    pass
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    logger.warning(
+                        "No se pudo borrar el mensaje de progreso tras publicar "
+                        "el resultado (usuario=%s): %s. El mensaje de progreso "
+                        "quedará visible; revisa el permiso 'Administrar mensajes'.",
+                        self.interaction.user.id,
+                        exc,
                     )
                 return
             except (discord.Forbidden, discord.HTTPException) as exc:

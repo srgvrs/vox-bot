@@ -70,7 +70,6 @@ class MediaBot(commands.Bot):
         _log_admin_ids()
         await _log_versions()
         self.tree.on_error = self._on_tree_error
-        self.tree.error(self._on_app_command_error)
         _log_tree_commands(self.tree)
         if settings.dev_guild_id:
             guild = discord.Object(id=settings.dev_guild_id)
@@ -152,33 +151,6 @@ class MediaBot(commands.Bot):
         except discord.HTTPException:
             logging.getLogger(__name__).debug(
                 "No se pudo responder al error del comando (ref=%s)", ref
-            )
-
-    async def _on_app_command_error(
-        self,
-        interaction: discord.Interaction,
-        error: app_commands.AppCommandError,
-    ) -> None:
-        """Manejador global de errores de slash commands."""
-        logging.getLogger(__name__).exception(
-            "Error no controlado en comando %s",
-            getattr(interaction.command, "name", "?"),
-            exc_info=error,
-        )
-        try:
-            if not interaction.response.is_done():
-                await interaction.response.send_message(
-                    "Ocurrió un error inesperado al procesar el comando.",
-                    ephemeral=True,
-                )
-            else:
-                await interaction.followup.send(
-                    "Ocurrió un error inesperado al procesar el comando.",
-                    ephemeral=True,
-                )
-        except discord.HTTPException:
-            logging.getLogger(__name__).exception(
-                "No se pudo responder al error del comando"
             )
 
     @tasks.loop(hours=24)
