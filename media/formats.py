@@ -55,19 +55,14 @@ def _estimate_size(fmt: dict, duration: float | None) -> int | None:
 
 @dataclass
 class _Candidate:
-    """Candidato de descarga: IDs exactos y tamaño estimado."""
+    """Candidato de descarga: selector por atributos y tamaño estimado."""
 
-    video_id: str
-    audio_id: str | None
+    format_spec: str
     height: int
     est_size: int
     label: str
 
-    @property
-    def format_spec(self) -> str:
-        if self.audio_id:
-            return f"{self.video_id}+{self.audio_id}"
-        return self.video_id
+
 
 
 def _is_mp4_video(fmt: dict) -> bool:
@@ -104,12 +99,37 @@ def _is_single_mp4(fmt: dict) -> bool:
     return isinstance(fmt.get("height"), int) and fmt["height"] > 0
 
 
+def _video_selector(height: int) -> str:
+    """Selector por atributos para el video a cierta altura (sin IDs exactos)."""
+    return (
+        f"bv[height={height}][vcodec^=avc1][ext=mp4]"
+        f"/bv[height={height}][vcodec^=avc1]"
+        f"/bv[height={height}]"
+        f"/bv[height<={height}]"
+    )
+
+
+def _audio_selector(kind: str) -> str:
+    """Selector de audio m4a: 'best' (mayor abr) o 'min' (menor abr)."""
+    prefix = "ba" if kind == "best" else "wa"
+    return f"{prefix}[acodec^=mp4a][ext=m4a]/{prefix}[acodec^=mp4a]/{prefix}"
+
+
+def _merge_selector(height: int, audio_kind: str) -> str:
+    """Selector video+audio con respaldos para no depender de IDs exactos."""
+    video = _video_selector(height)
+    audio = _audio_selector(audio_kind)
+    return f"({video})+({audio})/({video})/b[height<={height}]/b"
+
+
 def _build_candidates(
     info: dict, duration: float | None, limit_bytes: int
 ) -> list[_Candidate]:
     """Construye candidatos de mayor a menor calidad (altura <= MAX_VIDEO_HEIGHT).
 
     Para cada altura: primero el mejor audio m4a, luego el de menor bitrate.
+    Los selectores usan atributos (altura/códec/formato), no IDs exactos, porque
+    yt-dlp puede renombrar o cambiar los IDs entre extracciones.
     Devuelve la lista ordenada por altura descendente (sin filtrar por tamaño).
     """
     formats = info.get("formats") or []
@@ -157,8 +177,7 @@ def _build_candidates(
             total = int((v_size + a_size) * _SIZE_MARGIN)
             candidates.append(
                 _Candidate(
-                    video_id=video["format_id"],
-                    audio_id=best_audio["format_id"],
+                    format_spec=_merge_selector(height, "best"),
                     height=height,
                     est_size=total,
                     label=f"{height}p+audio_best",
@@ -173,8 +192,7 @@ def _build_candidates(
             total = int((v_size + a_size) * _SIZE_MARGIN)
             candidates.append(
                 _Candidate(
-                    video_id=video["format_id"],
-                    audio_id=worst_audio["format_id"],
+                    format_spec=_merge_selector(height, "min"),
                     height=height,
                     est_size=total,
                     label=f"{height}p+audio_min",
@@ -184,8 +202,7 @@ def _build_candidates(
         if best_audio is None:
             candidates.append(
                 _Candidate(
-                    video_id=video["format_id"],
-                    audio_id=None,
+                    format_spec=f"{_video_selector(height)}/b[height<={height}]/b",
                     height=height,
                     est_size=int(v_size * _SIZE_MARGIN),
                     label=f"{height}p+no_audio",
@@ -197,13 +214,17 @@ def _build_candidates(
         size = _estimate_size(f, duration)
         if size is None:
             continue
+        height = int(f["height"])
         candidates.append(
             _Candidate(
-                video_id=f["format_id"],
-                audio_id=None,
-                height=int(f["height"]),
+                format_spec=(
+                    f"b[height={height}][ext=mp4]"
+                    f"/b[height={height}]"
+                    f"/b[height<={height}]/b"
+                ),
+                height=height,
                 est_size=int(size * _SIZE_MARGIN),
-                label=f"{int(f['height'])}p+single",
+                label=f"{height}p+single",
             )
         )
 

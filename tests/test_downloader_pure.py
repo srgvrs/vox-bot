@@ -239,6 +239,50 @@ def test_build_candidates_pairs_best_and_worst_audio() -> None:
     assert "720p+audio_min" in labels
 
 
+def test_build_candidates_selectors_use_attributes() -> None:
+    info = {
+        "formats": [
+            _fmt("v480", height=480, tbr=1000),
+            _fmt("a128", vcodec="none", acodec="mp4a", ext="m4a", height=None, tbr=None, abr=128),
+            _fmt("a64", vcodec="none", acodec="mp4a", ext="m4a", height=None, tbr=None, abr=64),
+        ]
+    }
+    cands = {
+        c.label: c
+        for c in dl._build_candidates(info, duration=60, limit_bytes=10**9)
+    }
+    best = cands["480p+audio_best"].format_spec
+    low = cands["480p+audio_min"].format_spec
+    assert "v480" not in best and "a128" not in best
+    assert "height=480" in best
+    assert "ba" in best and "wa" in low
+
+
+def test_build_candidates_selectors_parse_with_ytdlp() -> None:
+    from yt_dlp import YoutubeDL
+
+    ydl = YoutubeDL({"quiet": True})
+    info = {
+        "formats": [
+            _fmt("v480", height=480, tbr=1000),
+            _fmt(
+                "a128",
+                vcodec="none",
+                acodec="mp4a",
+                ext="m4a",
+                height=None,
+                tbr=None,
+                abr=128,
+            ),
+            _fmt("single", vcodec="avc1", acodec="mp4a", ext="mp4", height=480, tbr=500),
+        ]
+    }
+    cands = dl._build_candidates(info, duration=60, limit_bytes=10**9)
+    assert cands
+    for cand in cands:
+        ydl.build_format_selector(cand.format_spec)
+
+
 def test_build_candidates_single_fallback() -> None:
     info = {
         "formats": [
