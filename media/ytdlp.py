@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
+from config import settings
 from media.errors import (
     VideoError,
     VideoLoginRequiredError,
@@ -25,6 +26,14 @@ logger = logging.getLogger(__name__)
 _EXTRACT_TIMEOUT_S = 60
 
 
+def _js_runtime_args() -> list[str]:
+    """Argumentos --js-runtimes según la configuración (evita el solver deno roto)."""
+    runtimes = (settings.ytdlp_js_runtimes or "").strip()
+    if not runtimes:
+        return []
+    return ["--js-runtimes", runtimes]
+
+
 async def _extract_info_cli(url: str, work_dir: Path) -> dict:
     """Extrae la info con `yt-dlp -J --no-playlist` (CLI, matable).
 
@@ -36,6 +45,7 @@ async def _extract_info_cli(url: str, work_dir: Path) -> dict:
         "--no-playlist",
         "--no-warnings",
         "--skip-download",
+        *_js_runtime_args(),
         url,
     ]
     try:
@@ -162,6 +172,7 @@ async def _download_with_format(
         "--no-playlist",
         "--no-warnings",
         "--no-progress",
+        *_js_runtime_args(),
         "-o",
         str(out_path.with_suffix(".%(ext)s")),
     ]
