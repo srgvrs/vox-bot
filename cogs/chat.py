@@ -63,8 +63,8 @@ from chatbot.sources import (
     _format_fragment_ids,
     _format_fuentes,
     _format_search_fallback,
-    _last_search_urls,
-    _pide_fuentes,
+    guardar_fuentes,
+    obtener_fuentes,
 )
 from chatbot.tool_loop import (
     _MAX_TOOL_ROUNDS,
@@ -247,9 +247,8 @@ class Chat(commands.Cog):
             )
             return
         # Interceptar peticiones puras de fuentes/links sin llamar al modelo.
-        if _es_peticion_fuentes_pura(text):
-            fuentes_guardadas = _last_search_urls.get(
-                (message.channel.id, message.author.id)
+            fuentes_guardadas = obtener_fuentes(
+                message.channel.id, message.author.id
             )
             texto_fuentes = _format_fuentes(fuentes_guardadas or [])
             if not texto_fuentes:
@@ -445,11 +444,8 @@ class Chat(commands.Cog):
             canal=message.channel.id,
         )
         result.text = _nota_deepseek_off(getattr(result, "text", "") or "")
-
         if fuentes:
-            _last_search_urls[
-                (message.channel.id, message.author.id)
-            ] = list(fuentes)
+            guardar_fuentes(message.channel.id, message.author.id, fuentes)
 
         await self._send_answer(
             result,
@@ -514,9 +510,8 @@ class Chat(commands.Cog):
             )
             return
         # Interceptar peticiones puras de fuentes/links sin llamar al modelo.
-        if _es_peticion_fuentes_pura(texto):
-            fuentes_guardadas = _last_search_urls.get(
-                (interaction.channel_id, interaction.user.id)
+            fuentes_guardadas = obtener_fuentes(
+                interaction.channel_id, interaction.user.id
             )
             texto_fuentes = _format_fuentes(fuentes_guardadas or [])
             if not texto_fuentes:
@@ -721,11 +716,10 @@ class Chat(commands.Cog):
             canal=interaction.channel_id,
         )
         result.text = _nota_deepseek_off(getattr(result, "text", "") or "")
-
         if fuentes:
-            _last_search_urls[
-                (interaction.channel_id, interaction.user.id)
-            ] = list(fuentes)
+            guardar_fuentes(
+                interaction.channel_id, interaction.user.id, fuentes
+            )
 
         await self._send_answer(
             result,
@@ -912,15 +906,16 @@ class Chat(commands.Cog):
                 answer = f"{answer}\n\n{ids_block}"
         if spec is not None and settings.chat_charts_enabled:
             chart_path = await render_chart(spec)
+        footer = _cost_footer(result)
+        model = getattr(result, "model", None)
+        meta = [part for part in (footer, f"-# {model}" if model else "") if part]
+        if meta:
+            answer = answer.rstrip() + "\n" + "\n".join(meta)
+        # El pie va dentro del texto antes de trocear: así ningún chunk
+        # supera el límite de Discord al añadirlo después.
         chunks = _split_message(answer)
         if not chunks:
             chunks = [_EMPTY_ANSWER_MESSAGE]
-        footer = _cost_footer(result)
-        if footer:
-            chunks[-1] = chunks[-1] + footer
-        model = getattr(result, "model", None)
-        if model:
-            chunks[-1] = chunks[-1] + f"\n-# {model}"
         try:
             for i, chunk in enumerate(chunks):
                 file = None

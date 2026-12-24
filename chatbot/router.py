@@ -1,6 +1,8 @@
 """Router de proveedores, detección de idioma y de consultas mexicanas."""
 from __future__ import annotations
 
+import re
+
 from ai.client import deepseek_activo
 
 # Router de proveedores: Groq por defecto, DeepSeek para preguntas complejas.
@@ -22,30 +24,31 @@ _DEEPSEEK_TRIGGERS = (
     "deepseek",
 )
 
+# Marcadores de español compilados una sola vez.
+_ES_MARKERS_RE = re.compile(
+    r"\b(?:"
+    r"qu[eé]|que|c[oó]mo|como|cu[aá]l|cual|cu[aá]ndo|cuando|"
+    r"d[oó]nde|donde|por qu[eé]|porque|noticias?|hoy|ayer|[uú]ltima?|"
+    r"m[eé]xico|el|la|los|las|de|en|y|para|con"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_MEXICO_RE = re.compile(
+    r"\b(?:m[eé]xic\w*|cdmx|guadalajara|monterrey|amlo|sheinbaum|"
+    r"morena|ine)\b|peso mexicano",
+    re.IGNORECASE,
+)
+
 
 def _detect_lang(text: str) -> str:
     """Heurística simple: 'es' si el texto parece español, si no 'en'."""
-    low = text.lower()
-    es_markers = (
-        " qué ", " que ", " cómo ", " como ", " cuál ", " cual ",
-        " cuándo ", " cuando ", " dónde ", " donde ", " por qué ",
-        " noticias ", " hoy ", " ayer ", " última ", " ultima ",
-        " méxico ", " mexico ", " el ", " la ", " los ", " las ",
-        " de ", " en ", " y ", " para ", " con ",
-    )
-    padded = f" {low} "
-    return "es" if any(m in padded for m in es_markers) else "en"
+    return "es" if _ES_MARKERS_RE.search(text or "") else "en"
 
 
 def _is_mexico_query(text: str) -> bool:
     """True si la consulta menciona México o temas claramente mexicanos."""
-    low = text.lower()
-    markers = (
-        "méxico", "mexico", "cdmx", "cdmx", "guadalajara", "monterrey",
-        "amlo", "sheinbaum", "morena", "ine ", "peso mexicano",
-        "noticias de méxico", "noticias de mexico",
-    )
-    return any(m in low for m in markers)
+    return bool(_MEXICO_RE.search(text or ""))
 
 
 # Proveedores que el usuario puede forzar con "utiliza <proveedor>".
@@ -64,8 +67,34 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "deepseek": "deepseek",
 }
 
+# Alias ordenados de más largo a más corto para que "groq qwen" gane a "groq".
+_ALIASES_BY_LEN = tuple(
+    sorted(_PROVIDER_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True)
+)
+
 # Verbos que introducen el override: "utiliza gemini", "usa deepseek", etc.
 _OVERRIDE_VERBS = ("utiliza", "usa", "usar", "con", "mediante", "via", "vía")
+
+
+def _match_override(text: str) -> tuple[str, int, int] | None:
+    """Busca "<verbo> <alias>" y devuelve (proveedor, inicio, fin)."""
+    low = (text or "").lower()
+    for verb in _OVERRIDE_VERBS:
+        marker = f"{verb} "
+        idx = low.find(marker)
+        if idx == -1:
+            continue
+        rest_start = idx + len(marker)
+        rest = low[rest_start:].lstrip()
+        skipped = len(low[rest_start:]) - len(rest)
+        for alias, provider in _ALIASES_BY_LEN:
+            if rest.startswith(alias):
+                after = rest[len(alias):len(alias) + 1]
+                if after and after.isalnum():
+                    continue
+                end = rest_start + skipped + len(alias)
+                return provider, idx, end
+    return None
 
 
 def _detect_provider_override(text: str) -> str | None:
@@ -75,23 +104,8 @@ def _detect_provider_override(text: str) -> str | None:
     El proveedor debe aparecer justo después del verbo (con espacios
     opcionales). Si el nombre no está en `_PROVIDER_ALIASES`, devuelve None.
     """
-    low = text.lower()
-    for verb in _OVERRIDE_VERBS:
-        marker = f"{verb} "
-        idx = low.find(marker)
-        if idx == -1:
-            continue
-        rest = low[idx + len(marker):].lstrip()
-        # Probar alias de más largo a más corto para que "groq qwen" gane
-        # sobre "groq".
-        for alias in sorted(_PROVIDER_ALIASES, key=len, reverse=True):
-            if rest.startswith(alias):
-                # Evitar falsos positivos tipo "usa groq" dentro de "usa groqxyz".
-                after = rest[len(alias):len(alias) + 1]
-                if after and after.isalnum():
-                    continue
-                return _PROVIDER_ALIASES[alias]
-    return None
+    match = _match_override(text)
+    return match[0] if match else None
 
 
 def _strip_provider_override(text: str) -> str:
@@ -100,23 +114,22 @@ def _strip_provider_override(text: str) -> str:
     Se usa para que el prefijo no contamine la pregunta enviada al modelo.
     Si al quitar el prefijo el texto queda vacío, devuelve el original.
     """
-    low = text.lower()
-    for verb in _OVERRIDE_VERBS:
-        marker = f"{verb} "
-        idx = low.find(marker)
-        if idx == -1:
-            continue
-        rest = low[idx + len(marker):].lstrip()
-        for alias in sorted(_PROVIDER_ALIASES, key=len, reverse=True):
-            if rest.startswith(alias):
-                after = rest[len(alias):len(alias) + 1]
-                if after and after.isalnum():
-                    continue
-                # Cortar desde el verbo hasta el final del alias.
-                end = idx + len(marker) + (len(low[idx + len(marker):]) - len(rest)) + len(alias)
-                cleaned = (text[:idx] + text[end:]).strip()
-                return cleaned or text
-    return text
+    match = _match_override(text)
+    if not match:
+        return text
+    _, start, end = match
+    cleaned = (text[:start] + text[end:]).strip()
+    return cleaned or text
+
+
+def resolve_provider_override(text: str) -> tuple[str | None, str]:
+    """Devuelve (proveedor forzado o None, texto sin el prefijo override)."""
+    match = _match_override(text)
+    if not match:
+        return None, text
+    provider, start, end = match
+    cleaned = (text[:start] + text[end:]).strip()
+    return provider, cleaned or text
 
 
 def _choose_provider(text: str) -> str:
@@ -130,10 +143,10 @@ def _choose_provider(text: str) -> str:
     """
     if not deepseek_activo():
         return "groq"
-    low = text.lower()
+    low = (text or "").lower()
     if any(t in low for t in _DEEPSEEK_TRIGGERS):
         return "deepseek"
-    if len(text) > _COMPLEX_MIN_CHARS:
+    if len(text or "") > _COMPLEX_MIN_CHARS:
         return "deepseek"
     if any(k in low for k in _COMPLEX_KEYWORDS):
         return "deepseek"
@@ -149,7 +162,11 @@ def _nota_deepseek_off(texto: str) -> str:
     """Añade la nota si el usuario pidió DeepSeek pero está desactivado."""
     if deepseek_activo():
         return texto
-    low = texto.lower()
+    low = (texto or "").lower()
     if any(t in low for t in _DEEPSEEK_TRIGGERS):
-        return f"{texto}\n\nDeepSeek está desactivado; respondí con Groq."
+        return f"{texto}\n\nDeepSeek está desactivado; respondió con Groq."
+    return texto
+    low = (texto or "").lower()
+    if any(t in low for t in _DEEPSEEK_TRIGGERS):
+        return f"{texto}\n\nDeepSeek está desactivado; respondió con Groq."
     return texto

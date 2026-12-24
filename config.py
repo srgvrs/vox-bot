@@ -295,6 +295,11 @@ class Settings:
         "CHAT_CHARTS_ENABLED", "true"
     ).lower() in ("1", "true", "yes", "on")
 
+    # Presupuesto de contexto y rondas del bucle de herramientas
+    chat_tool_rounds: int = _int("CHAT_TOOL_ROUNDS", 3)
+    chat_tool_output_chars: int = _int("CHAT_TOOL_OUTPUT_CHARS", 5000)
+    chat_context_chars: int = _int("CHAT_CONTEXT_CHARS", 24000)
+
     # Fuentes sociales (Reddit / YouTube RSS) para el chatbot
     reddit_user_agent: str = os.getenv(
         "REDDIT_USER_AGENT",
