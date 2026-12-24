@@ -79,7 +79,8 @@ class Settings:
     ytdlp_js_runtimes: str = os.getenv("YTDLP_JS_RUNTIMES", "node").strip()
     # Ruta a un cookies.txt (formato Netscape) para yt-dlp. Necesario en
     # servidores con IP de datacenter: YouTube exige "no soy un bot".
-    # Vacío = sin cookies.
+    # Si está vacío, se busca automáticamente "cookies.txt" en la raíz del
+    # proyecto (junto a main.py). Vacío y sin archivo = sin cookies.
     ytdlp_cookies_file: str = os.getenv("YTDLP_COOKIES_FILE", "").strip()
     max_video_height: int = _int("MAX_VIDEO_HEIGHT", 720)
     host_video_height: int = _int("HOST_VIDEO_HEIGHT", 480)
@@ -369,7 +370,37 @@ class Settings:
     web_clean_max_chars: int = _int("WEB_CLEAN_MAX_CHARS", 1500)
 
 
+def _resolve_cookies_file() -> str:
+    """Devuelve la ruta efectiva del cookies.txt (config o autodetección).
+
+    - Si YTDLP_COOKIES_FILE está definido, se respeta tal cual.
+    - Si no, se busca "cookies.txt" en la raíz del proyecto (cwd) y junto a
+      este archivo. Devuelve "" si no hay ninguno.
+    """
+    configured = (settings.ytdlp_cookies_file or "").strip()
+    if configured:
+        return configured
+    candidates = [
+        Path.cwd() / "cookies.txt",
+        Path(__file__).resolve().parent / "cookies.txt",
+    ]
+    for path in candidates:
+        if path.is_file():
+            logger.info("YTDLP_COOKIES_FILE no definido; usando %s", path)
+            return str(path)
+    return ""
+
+
 settings = Settings()
+# Ruta efectiva de cookies (config o autodetección). Se usa en media/ytdlp.py.
+_effective_cookies_file = _resolve_cookies_file()
+if _effective_cookies_file:
+    logger.info("Cookies de yt-dlp: %s", _effective_cookies_file)
+else:
+    logger.info(
+        "Cookies de yt-dlp: ninguna (YouTube puede pedir verificación anti-bot "
+        "en servidores). Coloca cookies.txt en la raíz o define YTDLP_COOKIES_FILE."
+    )
 
 logger.info(
     "Config cargada: admin_user_ids=%s, allowed_guild_ids=%s, upload_limit_mb=%d, "

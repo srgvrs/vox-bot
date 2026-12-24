@@ -35,13 +35,15 @@ def _js_runtime_args() -> list[str]:
 
 
 def _cookies_args() -> list[str]:
-    """Argumentos --cookies si hay un cookies.txt configurado y existe."""
-    path = (settings.ytdlp_cookies_file or "").strip()
+    """Argumentos --cookies si hay un cookies.txt configurado o autodetectado."""
+    from config import _effective_cookies_file
+
+    path = (_effective_cookies_file or "").strip()
     if not path:
         return []
     if not Path(path).is_file():
         logger.warning(
-            "YTDLP_COOKIES_FILE=%r no existe; se ignora.", path
+            "Cookies de yt-dlp %r no existe; se ignora.", path
         )
         return []
     return ["--cookies", path]
@@ -250,11 +252,13 @@ def _map_ytdlp_error(
     if is_youtube and (
         "not a bot" in msg or "429" in msg or "too many requests" in msg
     ):
-        if not (settings.ytdlp_cookies_file or "").strip():
+        from config import _effective_cookies_file
+
+        if not (_effective_cookies_file or "").strip():
             return VideoLoginRequiredError(
                 "YouTube bloqueó la descarga (verificación anti-bot). "
-                "Configura YTDLP_COOKIES_FILE con un cookies.txt para "
-                "evitarlo en servidores."
+                "Coloca un cookies.txt en la raíz del bot o define "
+                "YTDLP_COOKIES_FILE para evitarlo en servidores."
             )
         return VideoLoginRequiredError(
             "YouTube bloqueó la descarga (verificación anti-bot o límite de "
